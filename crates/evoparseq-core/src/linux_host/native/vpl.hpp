@@ -3,7 +3,6 @@
 #include <va/va.h>
 #if __has_include(<vpl/mfxdispatcher.h>)
 #include <vpl/mfxdispatcher.h>
-#include <vpl/mfxmemory.h>
 #include <vpl/mfxvideo.h>
 #endif
 

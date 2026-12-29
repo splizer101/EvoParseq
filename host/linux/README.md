@@ -136,14 +136,14 @@ Secret Service entries only if you intend to retire the identity.
 
 | Area | Linux behavior |
 | --- | --- |
-| Wayland | Uses the XDG RemoteDesktop and ScreenCast portals with PipeWire. Requires a compatible desktop portal backend and monitor DMA-BUF export with a linear or implicit modifier. Shared memory, transformed and cropped streams are rejected. Input uses the granted portal session. |
+| Wayland | Uses the XDG RemoteDesktop and ScreenCast portals with PipeWire. Requires a compatible desktop portal backend and monitor DMA-BUF export. VA-API requests linear or implicit layouts. NVIDIA also negotiates per-format modifiers reported by EGL for ordinary textures. Shared memory, transformed and cropped streams are rejected. Input uses the granted portal session. |
 | Xorg | Requires DRI3 1.2 pixmap export, a 24- or 30-bit root, XTEST for control, XFixes for cursor shape, and RandR 1.5 for monitor selection. Reconnect after hotplug. XWayland cannot capture the whole desktop. |
 | GPU | Requires access to a DRM render node and a matching hardware driver. The client can select a specific host adapter. A GPU must support importing the captured buffer as well as the selected encoder profile. |
 | VA-API | H.264 High or HEVC Main/Main10 with CBR, driver-generated headers and hardware video processing. HEVC dimensions must be multiples of eight. Intel and AMD support depends on the installed driver and firmware. |
 | Intel AV1 | Requires oneVPL 2.8+ headers, the dispatcher and an Intel GPU runtime supporting hardware AV1 on the selected VA display. The host writes directly to the encoder’s NV12 or P010 input through VA video processing. |
 | NVIDIA | Requires NVENC-enabled build, compatible `libnvidia-encode.so.1`, GBM, EGL DMA-BUF import and OpenGL. Supports requests for H.264, HEVC, AV1, ten-bit SDR, HEVC 4:4:4 and the experimental EvoHEVC profile subject to hardware and receiver limits. |
 | Displays | The shared protocol can group up to three outputs. Xorg uses existing physical monitors. Wayland virtual outputs require portal support and may need a separate approval per output. Encoded dimensions scale the image. The host does not change physical monitor modes. |
-| Audio | PulseAudio or PipeWire's Pulse server supplies the default output monitor at 48 kHz stereo. PCM works without an AAC library. AAC-LC requires the optional build support and `libvo-aacenc.so.0`. |
+| Audio | PulseAudio or PipeWire's Pulse server supplies the default output monitor at 48 kHz stereo. PCM works without an AAC library. The CI packages include AAC-LC. Native source builds can use the system `libvo-aacenc.so.0` or the optional pinned codec below. |
 | Input | Keyboard, absolute and relative pointer, buttons and wheel. Virtual controllers and rumble use user access to `/dev/uinput`. That access can create other input devices, so keep it limited to trusted accounts. Do not run the host as root. |
 | Clipboard | Text exchange needs GNU `timeout` and `xclip` on Xorg or `wl-copy` and `wl-paste` on a compatible Wayland compositor. The initial selection is excluded. |
 | Decoding | The receiving Linux desktop client uses its existing Vulkan Video decoder. A host sending its desktop needs an encoder. The client must support the selected profile. |
@@ -207,6 +207,17 @@ The video path does not invoke or link FFmpeg. On other distributions use
 path as `nvEncodeAPI.h` or `ffnvcodec/nvEncodeAPI.h`. For Fedora and Arch,
 the package lists are in `.github/workflows/linux-host.yml`. Rebuild with a
 fresh target directory after installing optional headers.
+
+CI builds the optional VisualOn AAC-LC encoder from a pinned source archive
+and includes its license and notice. To reproduce this on a distribution
+without a system AAC package, run these commands in the source root before
+building. The helper needs curl and sha256sum. It uses a private directory
+and never installs system files.
+
+```sh
+export EVOPARSEQ_AAC_PREFIX="$(mktemp -d)/aac"
+./host/linux/build-aac.sh "$EVOPARSEQ_AAC_PREFIX"
+```
 
 Run the following from the source root. The script explicitly selects the
 native Rust host triple, overriding the repository's Windows default.

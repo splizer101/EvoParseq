@@ -4,6 +4,14 @@
 #include <vo-aacenc/cmnMemory.h>
 #include <vo-aacenc/voAAC.h>
 namespace {
+#ifdef EPQ_STATIC_AAC
+struct AacLibrary {
+    decltype(&voGetAACEncAPI) api = &voGetAACEncAPI;
+    VO_MEM_OPERATOR ops{cmnMemAlloc, cmnMemFree, cmnMemSet, cmnMemCopy, cmnMemCheck, cmnMemCompare,
+                        cmnMemMove};
+    bool ready() const { return true; }
+};
+#else
 struct AacLibrary : OptionalLibrary {
     AacLibrary() : OptionalLibrary("libvo-aacenc.so.0") {}
     decltype(&voGetAACEncAPI) api = lookup<decltype(api)>("voGetAACEncAPI");
@@ -19,6 +27,7 @@ struct AacLibrary : OptionalLibrary {
                ops.Move;
     }
 };
+#endif
 } // namespace
 extern "C" bool epq_has_aac() { return AacLibrary{}.ready(); }
 #else

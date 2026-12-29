@@ -22,10 +22,12 @@ fn main() {
         "xcb-xfixes",
         "libpulse",
     ];
-    if Command::new("pkg-config")
-        .args(["--exists", "vo-aacenc"])
-        .status()
-        .is_ok_and(|s| s.success())
+    let aac = env::var_os("EVOPARSEQ_AAC_PREFIX").map(PathBuf::from);
+    if aac.is_none()
+        && Command::new("pkg-config")
+            .args(["--exists", "vo-aacenc"])
+            .status()
+            .is_ok_and(|s| s.success())
     {
         libs.push("vo-aacenc");
     }
@@ -49,6 +51,7 @@ fn main() {
         "PKG_CONFIG_PATH",
         "PKG_CONFIG_SYSROOT_DIR",
         "CPLUS_INCLUDE_PATH",
+        "EVOPARSEQ_AAC_PREFIX",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
@@ -67,7 +70,10 @@ fn main() {
             "-fstack-protector-strong",
         ])
         .args(flags("--cflags").split_whitespace());
-        if libs.contains(&"vo-aacenc") {
+        if let Some(prefix) = &aac {
+            cc.args(["-DEPQ_AAC", "-DEPQ_STATIC_AAC", "-I"])
+                .arg(prefix.join("include"));
+        } else if libs.contains(&"vo-aacenc") {
             cc.arg("-DEPQ_AAC");
         }
         assert!(
@@ -85,6 +91,19 @@ fn main() {
     assert!(ar.status().unwrap().success());
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=epqlinux");
+    if let Some(prefix) = &aac {
+        let lib = prefix.join("lib");
+        println!(
+            "cargo:rerun-if-changed={}",
+            lib.join("libvo-aacenc.a").display()
+        );
+        println!(
+            "cargo:rerun-if-changed={}",
+            prefix.join("include").display()
+        );
+        println!("cargo:rustc-link-search=native={}", lib.display());
+        println!("cargo:rustc-link-lib=static=vo-aacenc");
+    }
     for flag in flags("--libs").split_whitespace() {
         if let Some(path) = flag.strip_prefix("-L") {
             println!("cargo:rustc-link-search=native={path}");

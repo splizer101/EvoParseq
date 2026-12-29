@@ -23,6 +23,9 @@ if pkg-config --exists gtk+-3.0; then
 fi
 cp host/linux/README.md host/linux/evoparseq-host.service host/linux/install.sh host/linux/test-capture.sh \
     LICENSE GPU-EXCEPTION.md THIRD-PARTY.txt host/THIRD_PARTY_NOTICES.md "$stage/"
+if [ -n "${EVOPARSEQ_AAC_PREFIX:-}" ]; then
+    cp "$EVOPARSEQ_AAC_PREFIX/vo-aacenc-LICENSE.txt" "$EVOPARSEQ_AAC_PREFIX/vo-aacenc-NOTICE.txt" "$stage/"
+fi
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ -s libtailcat.so ]; then
     cp libtailcat.so "$stage/"
 fi

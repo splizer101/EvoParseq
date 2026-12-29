@@ -31,8 +31,8 @@ int epq_source(Capture *c, unsigned backend, unsigned slot, unsigned fps, unsign
                const uint8_t *cancel, const char *name) {
     return c->run([&] {
         c->source.reset();
-        auto source =
-            backend ? portal(fps, slot, backend == 1, mode == 2, cancel) : x11(slot, name);
+        auto source = backend ? portal(fps, slot, backend == 1, mode == 2, cancel, *c->encoder)
+                              : x11(slot, name);
         c->source = std::move(source);
         return 0;
     });

@@ -67,10 +67,15 @@ struct Source {
     virtual ~Source() = default;
 };
 struct Encoder {
+    // VA-API has no general query for supported import modifiers. Offer the
+    // portable layouts only unless the graphics API can enumerate more.
+    virtual std::vector<uint64_t> modifiers(uint32_t) const {
+        return {DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_INVALID};
+    }
     virtual void encode(const Frame &, bool, uint32_t, Bytes &) = 0;
     virtual ~Encoder() = default;
 };
-std::unique_ptr<Source> portal(unsigned, unsigned, bool, bool, const uint8_t *);
+std::unique_ptr<Source> portal(unsigned, unsigned, bool, bool, const uint8_t *, const Encoder &);
 std::unique_ptr<Source> x11(unsigned, const char *);
 std::unique_ptr<Encoder> va_encoder(const Config &, const char *);
 std::unique_ptr<Encoder> nv_encoder(const Config &, const char *);

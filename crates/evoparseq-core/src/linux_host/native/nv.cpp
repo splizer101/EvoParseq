@@ -202,6 +202,26 @@ struct Nv final : Encoder {
         success(api.nvEncRegisterResource(encoder, &reg), "NVENC register GL texture");
         registered = reg.registeredResource;
     }
+    std::vector<uint64_t> modifiers(uint32_t format) const override {
+        // External-only images cannot be attached to a GL read framebuffer.
+        std::vector<uint64_t> layouts;
+        if (epoxy_has_egl_extension(d, "EGL_EXT_image_dma_buf_import_modifiers")) {
+            EGLint count = 0;
+            if (eglQueryDmaBufModifiersEXT(d, format, 0, nullptr, nullptr, &count) && count > 0 &&
+                count <= 256) {
+                std::vector<EGLuint64KHR> values(count);
+                std::vector<EGLBoolean> external(count);
+                if (eglQueryDmaBufModifiersEXT(d, format, count, values.data(), external.data(),
+                                               &count)) {
+                    for (int i = 0; i < count; ++i)
+                        if (!external[i] && values[i] != DRM_FORMAT_MOD_INVALID)
+                            layouts.push_back(values[i]);
+                }
+            }
+        }
+        layouts.push_back(DRM_FORMAT_MOD_INVALID);
+        return layouts;
+    }
     void prepare(const Frame &f) {
         EGLint attrs[50] = {
             EGL_WIDTH,    int(f.width), EGL_HEIGHT, int(f.height), EGL_LINUX_DRM_FOURCC_EXT,

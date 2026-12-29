@@ -136,3 +136,37 @@ fn synthetic_audio_boundaries() {
         assert_ne!(unit[0], 0xff);
     }
 }
+
+#[test]
+#[ignore = "requires a private PulseAudio server with the epq_ci null sink"]
+fn isolated_audio_monitor() {
+    assert_eq!(
+        std::env::var("EVOPARSEQ_ISOLATED_AUDIO").as_deref(),
+        Ok("1")
+    );
+    assert!(std::env::var("PULSE_SERVER").unwrap().starts_with("unix:/"));
+    for codec in [Codec::Pcm, Codec::Aac] {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let task = Task::capture(tx, codec);
+        let start = std::time::Instant::now();
+        let mut count = 0;
+        while count < 3 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no {codec:?} audio"
+            );
+            if let Ok(packet) = rx.try_recv() {
+                packet.validate().unwrap();
+                assert_eq!(packet.codec, codec);
+                if codec == Codec::Pcm {
+                    assert!(packet.bytes.iter().all(|&sample| sample == 0));
+                }
+                count += 1;
+            } else {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        drop(task);
+        assert!(rx.is_closed());
+    }
+}

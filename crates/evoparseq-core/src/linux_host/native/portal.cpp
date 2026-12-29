@@ -1,4 +1,4 @@
-#include "desktop.hpp"
+#include "pipewire_frame.hpp"
 #include <chrono>
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
@@ -6,7 +6,6 @@
 #include <mutex>
 #include <pipewire/pipewire.h>
 #include <spa/param/buffers.h>
-#include <spa/param/video/format-utils.h>
 
 extern "C" bool epq_cancelled(const uint8_t *);
 namespace {
@@ -136,7 +135,8 @@ struct Portal final : Source {
         return g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32) ? g_variant_get_uint32(value)
                                                                   : fallback;
     }
-    void start(unsigned fps, unsigned slot, bool input, bool virt, const uint8_t *cancel) {
+    void start(unsigned fps, unsigned slot, bool input, bool virt, const uint8_t *cancel,
+               const Encoder &encoder) {
         stop = cancel;
         check(bus.conn, "no desktop session bus");
         auto iface = input ? remote : screen;
@@ -278,44 +278,25 @@ struct Portal final : Source {
             }
         };
         pw_stream_add_listener(stream, &listener, &events, this);
-        uint8_t storage[2048];
-        spa_pod_builder b = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
-        spa_rectangle min{1, 1}, def{1920, 1080}, max{16384, 16384};
-        spa_fraction rate{fps, 1}, low{0, 1}, high{240, 1};
-        auto param = static_cast<spa_pod *>(spa_pod_builder_add_object(
-            &b, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat, SPA_FORMAT_mediaType,
-            SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype,
-            SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format,
-            SPA_POD_CHOICE_ENUM_Id(9, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
-                                   SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBx,
-                                   SPA_VIDEO_FORMAT_RGBA, SPA_VIDEO_FORMAT_xRGB_210LE,
-                                   SPA_VIDEO_FORMAT_xBGR_210LE, SPA_VIDEO_FORMAT_ARGB_210LE,
-                                   SPA_VIDEO_FORMAT_ABGR_210LE),
-            SPA_FORMAT_VIDEO_modifier,
-            SPA_POD_CHOICE_ENUM_Long(3, int64_t(DRM_FORMAT_MOD_LINEAR),
-                                     int64_t(DRM_FORMAT_MOD_LINEAR),
-                                     int64_t(DRM_FORMAT_MOD_INVALID)),
-            SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&def, &min, &max),
-            SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &high)));
-        check(param, "PipeWire format exceeds bounds");
-        auto prop = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier);
-        check(prop, "missing modifier property");
-        const_cast<spa_pod_prop *>(prop)->flags |= SPA_POD_PROP_FLAG_MANDATORY;
-        const spa_pod *params[] = {param};
-        check(param && pw_stream_connect(stream, PW_DIRECTION_INPUT, by_serial ? PW_ID_ANY : node,
-                                         PW_STREAM_FLAG_AUTOCONNECT, params, 1) >= 0,
+        DmaFormats formats(encoder, fps);
+        check(pw_stream_connect(stream, PW_DIRECTION_INPUT, by_serial ? PW_ID_ANY : node,
+                                PW_STREAM_FLAG_AUTOCONNECT, formats.params.data(),
+                                formats.params.size()) >= 0,
               "PipeWire stream connection failed");
     }
     void format(const spa_pod *param) {
         recycle(retained);
         recycle(pending);
+        info = {};
         if (spa_format_video_raw_parse(param, &info) < 0 ||
-            !(info.flags & SPA_VIDEO_FLAG_MODIFIER) ||
-            (info.flags & SPA_VIDEO_FLAG_MODIFIER_FIXATION_REQUIRED)) {
+            !(info.flags & SPA_VIDEO_FLAG_MODIFIER)) {
             failed = true;
             return;
         }
-        uint8_t storage[512];
+        // The allocator may send an intermediate choice before selecting a layout.
+        if (info.flags & SPA_VIDEO_FLAG_MODIFIER_FIXATION_REQUIRED)
+            return;
+        alignas(8) uint8_t storage[512];
         spa_pod_builder b = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
         const spa_pod *params[] = {static_cast<spa_pod *>(spa_pod_builder_add_object(
             &b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers,
@@ -343,69 +324,13 @@ struct Portal final : Source {
         } else {
             current = std::exchange(retained, nullptr);
         }
-        auto &b = *current->buffer;
-        check(b.n_datas && b.n_datas <= 4, "invalid PipeWire plane count");
-        out.width = info.size.width;
-        out.height = info.size.height;
-        if (auto crop = static_cast<const spa_meta_region *>(
-                spa_buffer_find_meta_data(&b, SPA_META_VideoCrop, sizeof(spa_meta_region)))) {
-            const auto &r = crop->region;
-            check(!r.position.x && !r.position.y && r.size.width == out.width &&
-                      r.size.height == out.height,
-                  "cropped PipeWire buffer cannot be shared");
-        }
-        if (auto transform = static_cast<const spa_meta_videotransform *>(spa_buffer_find_meta_data(
-                &b, SPA_META_VideoTransform, sizeof(spa_meta_videotransform)))) {
-            check(transform->transform == SPA_META_TRANSFORMATION_None,
-                  "transformed PipeWire buffer cannot be shared");
+        if (!dma_frame(*current->buffer, info, out)) {
+            recycle(current);
+            return false;
         }
         if (width <= 0 || height <= 0) {
             width = out.width;
             height = out.height;
-        }
-        switch (info.format) {
-        case SPA_VIDEO_FORMAT_BGRx:
-            out.format = DRM_FORMAT_XRGB8888;
-            break;
-        case SPA_VIDEO_FORMAT_BGRA:
-            out.format = DRM_FORMAT_ARGB8888;
-            break;
-        case SPA_VIDEO_FORMAT_RGBx:
-            out.format = DRM_FORMAT_XBGR8888;
-            break;
-        case SPA_VIDEO_FORMAT_RGBA:
-            out.format = DRM_FORMAT_ABGR8888;
-            break;
-        case SPA_VIDEO_FORMAT_xRGB_210LE:
-            out.format = DRM_FORMAT_XRGB2101010;
-            break;
-        case SPA_VIDEO_FORMAT_xBGR_210LE:
-            out.format = DRM_FORMAT_XBGR2101010;
-            break;
-        case SPA_VIDEO_FORMAT_ARGB_210LE:
-            out.format = DRM_FORMAT_ARGB2101010;
-            break;
-        case SPA_VIDEO_FORMAT_ABGR_210LE:
-            out.format = DRM_FORMAT_ABGR2101010;
-            break;
-        default:
-            throw std::runtime_error("unsupported PipeWire pixel format");
-        }
-        out.modifier = info.modifier;
-        out.planes = b.n_datas;
-        for (unsigned i = 0; i < b.n_datas; i++) {
-            auto &d = b.datas[i];
-            check(d.type == SPA_DATA_DmaBuf && d.fd >= 0 && d.fd <= INT32_MAX && d.chunk,
-                  "no DMA-BUF plane");
-            if ((d.chunk->flags & SPA_CHUNK_FLAG_CORRUPTED) || !d.chunk->size) {
-                recycle(current);
-                return false;
-            }
-            check(d.chunk->stride > 0 && d.chunk->offset <= UINT32_MAX - d.mapoffset,
-                  "invalid DMA-BUF stride or offset");
-            out.fd[i] = d.fd;
-            out.pitch[i] = d.chunk->stride;
-            out.offset[i] = d.mapoffset + d.chunk->offset;
         }
         return true;
     }
@@ -413,9 +338,9 @@ struct Portal final : Source {
 };
 } // namespace
 std::unique_ptr<Source> portal(unsigned fps, unsigned slot, bool input, bool virt,
-                               const uint8_t *cancel) {
+                               const uint8_t *cancel, const Encoder &encoder) {
     auto s = std::make_unique<Portal>();
-    s->start(fps, slot, input, virt, cancel);
+    s->start(fps, slot, input, virt, cancel, encoder);
     return s;
 }
 // g_bus_get_sync shares the session bus connection with the portal owner.
