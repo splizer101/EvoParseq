@@ -13,11 +13,29 @@ pub use clipboard::Desktop as ClipboardDesktop;
 mod clipboard_windows;
 #[cfg(windows)]
 pub mod clock;
-#[cfg(all(test, target_os = "linux", feature = "linux-client"))]
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "linux-client",
+    not(feature = "host-capture")
+))]
 #[path = "../../../ci-tests/linux_session_backends.rs"]
 mod test_backends;
-#[cfg(all(test, target_os = "linux", feature = "linux-client"))]
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "linux-client",
+    not(feature = "host-capture")
+))]
 use test_backends::{clock, sound};
+#[cfg(all(target_os = "linux", feature = "host-capture"))]
+pub mod linux_host;
+#[cfg(all(target_os = "linux", feature = "devices"))]
+use linux_host as devices;
+#[cfg(all(target_os = "linux", feature = "host-capture"))]
+pub use linux_host::identity;
+#[cfg(all(target_os = "linux", feature = "host-capture"))]
+use linux_host::{clock, sound};
 pub mod config;
 pub mod congestion;
 #[path = "../../../shared/src/connection_settings.rs"]
@@ -55,6 +73,8 @@ mod link;
 #[cfg(all(target_os = "linux", feature = "linux-client"))]
 pub use link::wifi_interface;
 pub mod load;
+#[cfg(all(target_os = "linux", feature = "linux-client"))]
+pub mod load_linux;
 #[cfg(windows)]
 pub mod load_windows;
 pub mod media;

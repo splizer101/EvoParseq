@@ -6,6 +6,10 @@ mod standby;
 #[cfg(test)]
 #[path = "session_tests.rs"]
 pub(crate) mod tests;
+#[cfg(all(windows, any(feature = "host-capture", test)))]
+use crate::gpu_windows as host_gpu;
+#[cfg(all(target_os = "linux", feature = "host-capture"))]
+use crate::linux_host::gpu as host_gpu;
 #[cfg(test)]
 use crate::protocol::Assembly;
 use crate::{
@@ -35,12 +39,12 @@ use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
-#[cfg(any(windows, test))]
+#[cfg(any(windows, feature = "host-capture", test))]
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-#[cfg(windows)]
+#[cfg(any(windows, feature = "host-capture"))]
 use {crate::transport::EnvironmentTurn, std::path::Path};
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "host-capture"))]
 async fn mailbox(settings: &Settings) -> Result<Inbox> {
     let keys = step("identity_load", async {
         crate::identity::load_secure(&settings.identity)
@@ -87,15 +91,14 @@ fn route(value: u8) -> Result<Attempt> {
 
 /// Each attempt has fresh ICE credentials, ephemeral DTLS agreement and session id. No live
 /// route switching and no fallback on Nostr or DTLS authentication failure.
-#[cfg(windows)]
+#[cfg(any(windows, feature = "host-capture"))]
 pub async fn receive(settings: &Settings, output: &Path) -> Result<()> {
     // create_new prevents overwriting an existing recording. Recording is a
     // deliberate diagnostic command, not the eventual product client GUI.
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .await?;
+    let mut options = tokio::fs::OpenOptions::new();
+    #[cfg(target_os = "linux")]
+    options.mode(0o600);
+    let mut file = options.write(true).create_new(true).open(output).await?;
     let result = receive_into(settings, &mut Recording(&mut file), async {
         tokio::signal::ctrl_c().await.map_err(Into::into)
     })
@@ -126,9 +129,9 @@ pub trait VideoSink {
         false
     }
 }
-#[cfg(any(windows, test))]
+#[cfg(any(windows, feature = "host-capture", test))]
 struct Recording<'a, W>(&'a mut W);
-#[cfg(any(windows, test))]
+#[cfg(any(windows, feature = "host-capture", test))]
 impl<W: AsyncWrite + Unpin> VideoSink for Recording<'_, W> {
     async fn frame(&mut self, bytes: &[u8]) -> Result<bool> {
         self.0.write_all(bytes).await?;
@@ -138,13 +141,21 @@ impl<W: AsyncWrite + Unpin> VideoSink for Recording<'_, W> {
 
 /// Explicit experimental connection. It uses only EvoParseq pairing/policy and
 /// never changes an existing WebRTC or LOWLAT session or its saved settings.
-#[cfg(windows)]
+#[cfg(any(windows, feature = "host-capture"))]
 pub async fn receive_into(
     settings: &Settings,
     sink: &mut impl VideoSink,
     stop: impl std::future::Future<Output = Result<()>>,
 ) -> Result<()> {
-    receive_into_with_turn(settings, sink, stop, &mut EnvironmentTurn).await
+    receive_into_with_turn(
+        #[cfg(target_os = "linux")]
+        crate::identity::load_secure(&settings.identity)?,
+        settings,
+        sink,
+        stop,
+        &mut EnvironmentTurn,
+    )
+    .await
 }
 /// Prepare the allocating peer before Connect starts the host's answer deadline.
 pub(crate) async fn request_offer(
@@ -433,9 +444,7 @@ pub async fn serve_monitored(
             if !settings.permissions.display {
                 stream.display = 0;
             }
-            let mut worker = capture(stream);
-            worker.permissions = settings.permissions;
-            worker
+            capture(stream, settings.permissions)
         },
         stop,
         || mailbox(settings),
@@ -444,12 +453,12 @@ pub async fn serve_monitored(
 }
 
 #[cfg(feature = "host-capture")]
-fn capture(mut stream: crate::config::Stream) -> Worker {
+fn capture(mut stream: crate::config::Stream, permissions: crate::control::Permissions) -> Worker {
     let mode = stream.display;
     if crate::control::display_count(mode) > 1 {
         stream.display = 2;
     }
-    let mut primary = capture_one(stream.clone());
+    let mut primary = capture_one(stream.clone(), 0, permissions);
     primary
         .meters
         .requested_group
@@ -460,32 +469,49 @@ fn capture(mut stream: crate::config::Stream) -> Worker {
 }
 #[cfg(all(feature = "host-capture", feature = "devices"))]
 fn resize_group(worker: &mut Worker, mode: u8, video: Video, rate: u32) {
-    worker.resize_group(mode, video, rate, capture_one);
+    let permissions = worker.permissions;
+    worker.resize_group(mode, video, rate, |s, i| capture_one(s, i, permissions));
 }
 #[cfg(feature = "host-capture")]
-fn capture_one(stream: crate::config::Stream) -> Worker {
+fn capture_one(
+    stream: crate::config::Stream,
+    _slot: usize,
+    permissions: crate::control::Permissions,
+) -> Worker {
     let video = stream.video;
     let initial = crate::control::LiveVideo {
         video,
         slice_rows: stream.slice_rows,
     };
     let meters = std::sync::Arc::new(crate::media::Meters {
+        #[cfg(target_os = "linux")]
+        linux: crate::linux_host::Output::new(
+            _slot,
+            permissions.input && cfg!(feature = "devices"),
+        ),
         slice_rows: stream.slice_rows.into(),
         encoder: stream.encoder,
         desired: stream.display.into(),
         ..Default::default()
     });
     let data = meters.clone();
-    #[cfg(feature = "devices")]
+    #[cfg(any(target_os = "linux", feature = "devices"))]
     let mut worker = Worker::spawn_config(
-        move || crate::devices::Desktop::open(video, data),
+        move || {
+            #[cfg(windows)]
+            use crate::devices::Desktop;
+            #[cfg(target_os = "linux")]
+            use crate::linux_host::Desktop;
+            Desktop::open(video, data)
+        },
         Some(initial),
     );
-    #[cfg(not(feature = "devices"))]
+    #[cfg(all(windows, not(feature = "devices")))]
     let mut worker = Worker::spawn_config(
         move || crate::windows::Capture::target(video, None, data, false),
         Some(initial),
     );
+    worker.permissions = permissions;
     worker.meters = meters;
     worker
 }
@@ -636,10 +662,10 @@ impl HostSession {
                 }
             };
             let description = endpoint.tailcat_description(address)?;
-            #[cfg(windows)]
+            #[cfg(any(windows, all(target_os = "linux", feature = "host-capture")))]
             let description = {
                 let mut description = description;
-                description.gpus = crate::gpu_windows::enumerate()
+                description.gpus = host_gpu::enumerate()
                     .ok()
                     .map(|gpus| gpus.into_iter().map(|g| g.preference).collect());
                 description
@@ -715,9 +741,9 @@ impl HostSession {
                 }
                 Err(error) => return Err(error),
             };
-        #[cfg(windows)]
+        #[cfg(any(windows, all(target_os = "linux", feature = "host-capture")))]
         {
-            description.gpus = crate::gpu_windows::enumerate()
+            description.gpus = host_gpu::enumerate()
                 .ok()
                 .map(|gpus| gpus.into_iter().map(|g| g.preference).collect());
         }
@@ -962,7 +988,7 @@ impl KeyRequests {
         let fresh = self.sent_key.is_some_and(|seq| ack.contains(seq));
         self.admit(now, rtt, fresh)
     }
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     fn can_resume_scan(&self, now: u64, gap: u64, recovering: bool, report: Feedback) -> bool {
         !recovering
             && self.next_chunk.is_none()
@@ -974,7 +1000,7 @@ impl KeyRequests {
             && now.saturating_sub(gap) < 100_000
     }
 
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     fn on_report(
         &mut self,
         now: u64,
@@ -1411,7 +1437,7 @@ fn av1_backoff_starts_on_last_tile_and_preserves_full_frame_escape() {
 }
 
 // Keep metadata only. Never hold a tile waiting for the end of its picture.
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 #[derive(Default)]
 struct PictureBurst {
     next: Option<u8>,
@@ -1421,7 +1447,7 @@ struct PictureBurst {
     wire_us: u64,
     shaped: bool,
 }
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 impl PictureBurst {
     fn begin(&mut self, now: u64, chunk: Option<(u8, bool, bool)>, key: bool) {
         let (index, last, key) = chunk.unwrap_or((0, true, key));
@@ -1501,14 +1527,14 @@ fn tile_gate_charges_wire_once_without_waiting_for_a_future_tile() {
 
 // Pictures have variable size even after a target change.
 // Use only compressed byte accounting and recent receiver feedback.
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 #[derive(Default)]
 struct CapturePressure {
     streak: u8,
     peak: u32,
     hints: u32,
 }
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 impl CapturePressure {
     fn spacing(&mut self, wire_us: u64, fps: u32, clustered: bool) -> u32 {
         let period = 1_000_000 / u64::from(fps);
@@ -1546,7 +1572,7 @@ fn sender_pressure_ignores_isolated_spikes_and_clears_on_recovery() {
 
 // An optional burst split is counterproductive when its wake runs much
 // later than the entire split interval. Keep mandatory wire pacing intact.
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 #[derive(Default)]
 struct GateTiming {
     early_resume: u64,
@@ -1558,7 +1584,7 @@ struct GateTiming {
     peak: u64,
 }
 
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 impl GateTiming {
     // Compensate only the optional first release. Never move the final
     // release, spin, or schedule a second timer to make up for a late wake.
@@ -1692,7 +1718,7 @@ fn optional_split_cools_down_only_after_a_late_gate() {
 
 // Bounded release points for large, fully funded P pictures after a
 // cluster of holes. Never debit the shared audio/repair bucket in advance.
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 #[derive(Default)]
 struct BurstGate {
     // Optional earlier split. Both times are absolute, so a delayed wake
@@ -1704,7 +1730,7 @@ struct BurstGate {
     release: u64,
 }
 
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 impl BurstGate {
     fn plan(now: u64, parts: usize, threshold: Option<usize>, wire_us: u64, budget: u8) -> Self {
         if budget < 2 || threshold.is_none_or(|limit| parts < limit) || wire_us < 2000 {
@@ -1952,7 +1978,7 @@ async fn send_worker(
     .await
 }
 
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 async fn send_monitored(
     connection: &DTLSConn,
     mut video: Video,
@@ -1987,9 +2013,30 @@ async fn send_monitored(
     let mut services = crate::services::Host::default();
     #[cfg(windows)]
     let _load_guard = crate::load_windows::start(&services.load);
+    #[cfg(all(target_os = "linux", feature = "host-capture"))]
+    let _load_guard = crate::linux_host::observe_load(services.load.clone());
     let (clip_tx, clip_rx) = crate::clipboard::queue();
+    #[cfg(not(all(target_os = "linux", feature = "host-capture")))]
     let clipboard =
         crate::clipboard::run(connection, None, clip_rx, true, worker.permissions.input);
+    #[cfg(all(target_os = "linux", feature = "host-capture"))]
+    let clipboard = {
+        let meters = worker.meters.clone();
+        let allowed = worker.permissions.input;
+        async move {
+            if !allowed {
+                return std::future::pending().await;
+            }
+            crate::clipboard::exchange(
+                connection,
+                None,
+                clip_rx,
+                true,
+                crate::linux_host::clipboard::Clipboard::new(meters),
+            )
+            .await
+        }
+    };
     tokio::pin!(clipboard);
     let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel::<crate::audio::Packet>(2);
     let mut audio_seq = 0u32;
@@ -2350,7 +2397,7 @@ async fn send_monitored(
         }
     }
 }
-#[cfg(any(windows, test))]
+#[cfg(any(windows, feature = "host-capture", test))]
 async fn finish_recording<W: AsyncWrite + Unpin>(file: &mut W, result: Result<()>) -> Result<()> {
     file.flush().await?;
     result

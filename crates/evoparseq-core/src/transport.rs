@@ -31,6 +31,23 @@ mod nat_window;
 #[path = "turn_tests.rs"]
 mod turn_tests;
 
+/// Sandboxed Linux test runners can bind real loopback UDP sockets but
+/// deny the netlink dump used by getifaddrs. Supply just the loopback
+/// interface in that case. Net::Ifs keeps the actual OS sockets and ICE.
+#[cfg(all(test, target_os = "linux"))]
+fn loopback_fixture(enabled: bool) -> Option<Arc<webrtc_util::vnet::net::Net>> {
+    use webrtc_util::vnet::{interface::Interface, net::Net};
+    if !enabled
+        || webrtc_util::ifaces::ifaces().err()?.kind() != std::io::ErrorKind::PermissionDenied
+    {
+        return None;
+    }
+    Some(Arc::new(Net::Ifs(vec![Interface::new(
+        "lo".into(),
+        vec!["127.0.0.1/8".parse().unwrap()],
+    )])))
+}
+
 fn ice_pair_note(
     pair: &CandidatePairStats,
     local: &[CandidateStats],
@@ -390,6 +407,8 @@ impl Endpoint {
             candidate_types,
             network_types: vec![NetworkType::Udp4, NetworkType::Udp6],
             include_loopback: loopback,
+            #[cfg(all(test, target_os = "linux"))]
+            net: loopback_fixture(loopback),
             ..Default::default()
         })
         .await?;
@@ -926,6 +945,8 @@ mod tests {
             ],
             network_types: vec![NetworkType::Udp4],
             include_loopback: true,
+            #[cfg(target_os = "linux")]
+            net: crate::transport::loopback_fixture(true),
             ..Default::default()
         })
         .await

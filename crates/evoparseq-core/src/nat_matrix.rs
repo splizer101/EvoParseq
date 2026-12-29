@@ -68,6 +68,8 @@ async fn translated_pair_with_outbound_filters() {
             candidate_types: vec![CandidateType::Host],
             network_types: vec![NetworkType::Udp4],
             include_loopback: true,
+            #[cfg(target_os = "linux")]
+            net: crate::transport::loopback_fixture(true),
             ip_filter: Arc::new(Some(Box::new(|ip: IpAddr| ip.is_loopback()))),
             ..Default::default()
         })

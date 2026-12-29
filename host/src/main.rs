@@ -103,7 +103,14 @@ async fn console(args: Vec<String>) -> Result<()> {
     }
     Ok(())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() -> Result<()> {
-    bail!("the experimental capture host currently requires Windows")
+    bail!("the capture host requires Linux or Windows")
+}
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+fn main() -> Result<()> {
+    linux::run()
 }

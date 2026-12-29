@@ -1,5 +1,5 @@
 //! Side channels share only the authenticated DTLS session with video.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, feature = "host-capture", test))]
 use crate::sound;
 #[cfg(any(feature = "host-capture", test))]
 use crate::{congestion::Controller, control::State, media::Worker, repair::Repair};
@@ -343,6 +343,18 @@ impl Host {
         bytes: &[u8],
         tx: &tokio::sync::mpsc::Sender<crate::audio::Packet>,
     ) -> Result<()> {
+        #[cfg(all(target_os = "linux", feature = "host-capture"))]
+        if !worker.meters.linux.ready() {
+            self.audio = None;
+            self.input_enabled = false;
+            #[cfg(feature = "devices")]
+            {
+                self.pads = None;
+                self.input = None;
+                self.motors = [0; 4];
+            }
+            return Ok(());
+        }
         // Pad snapshots have independent freshness. Reordering cannot suppress
         // a keyboard release or a configuration change on the same channel.
         if bytes.starts_with(crate::gamepad::TAG) {
@@ -478,7 +490,12 @@ impl Host {
                 .as_mut()?
                 .sample(bounds)
         });
-        #[cfg(not(all(feature = "devices", windows)))]
+        #[cfg(all(target_os = "linux", feature = "host-capture"))]
+        let native = source.linux.cursor();
+        #[cfg(not(any(
+            all(feature = "devices", windows),
+            all(target_os = "linux", feature = "host-capture")
+        )))]
         let native: Option<(
             crate::cursor::Sample,
             Option<Arc<crate::cursor_image::Image>>,
@@ -530,7 +547,7 @@ impl Host {
                 self.standard_shape = standard;
             }
             #[cfg(not(windows))]
-            let image = None;
+            let image = native.and_then(|(_, image)| image);
             if self.custom.as_ref().map(|(_, image, _)| image) != image.as_ref() {
                 self.cursor_serial = self.cursor_serial.wrapping_add(1).max(1);
                 self.custom = image.and_then(|image| {

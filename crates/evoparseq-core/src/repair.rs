@@ -81,7 +81,7 @@ pub struct Repair {
     // Keep the last 32 first-send timestamps independently of sequence
     // spacing. Eviction only forfeits a repeat, never an initial repair.
     attempts: [Option<(u32, u64, RetryOrigin)>; 32],
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     next_attempt: usize,
     pub repeat_plans: u64,
     pub(crate) policy: RetryPolicyCounts,
@@ -97,27 +97,27 @@ pub(crate) struct RetryPolicyCounts {
     pub head_protected: u64,
     pub repeat_limited: u64,
     pub closing_limited: u64,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub nack_unavailable: u64,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub nack_pending: u64,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub nack_full_reports: u64,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub repeated: u64,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub explicit_nack_sent: u64,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub inferred_ack_sent: u64,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub explicit_confirmed: u64,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub inferred_confirmed: u64,
 }
 impl Repair {
     // Sample once per explicit feedback report, before this report can
     // reserve any entries itself. No additional walk on ordinary ACKs.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn note_nacks(
         &mut self,
         ids: &[u32],
@@ -144,7 +144,7 @@ impl Repair {
 
     // A later ACK proves delivery, not which copy arrived. Reuse the
     // existing retry history; eviction or bitmap rollover leaves it unknown.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn observe_delivery(&mut self, ack: Ack) {
         for entry in &mut self.attempts {
             if let Some((id, _, origin)) = *entry {
@@ -388,7 +388,7 @@ impl Repair {
     // Only successful writes consume an attempt. A dropped reservation
     // disappears with its outbox entry, even if the frame has since moved
     // from the active sender into the history.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn retry_sent(&mut self, current: Option<&mut Sending>, queued: &Queued, now: u64) {
         // A successful write can outlive the history entry. Commit its
         // timestamp independently, even after eviction under memory pressure.
@@ -671,9 +671,9 @@ pub struct Queued {
     pub sequence: u32,
     frame: u32,
     closing: bool,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     part: u16,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     origin: RetryOrigin,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -886,9 +886,9 @@ impl Outbox {
                 sequence: header.sequence,
                 frame: header.frame,
                 closing,
-                #[cfg(any(all(windows, feature = "host-capture"), test))]
+                #[cfg(any(feature = "host-capture", test))]
                 part: header.part,
-                #[cfg(any(all(windows, feature = "host-capture"), test))]
+                #[cfg(any(feature = "host-capture", test))]
                 origin,
             },
         );

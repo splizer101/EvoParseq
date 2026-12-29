@@ -66,9 +66,24 @@ impl Settings {
     }
     fn read_kind(path: &Path, host: bool) -> Result<Self> {
         let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(16 * 1024 + 1)
-            .read_to_end(&mut bytes)?;
+        #[cfg(all(target_os = "linux", feature = "host-capture"))]
+        let file = if host {
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?;
+            let meta = file.metadata()?;
+            // SAFETY: geteuid has no preconditions.
+            ensure!(meta.is_file() && meta.uid()==unsafe{libc::geteuid()} && meta.mode()&0o022==0,
+                "host settings must be a user-owned regular file without group or other write access");
+            file
+        } else {
+            std::fs::File::open(path)?
+        };
+        #[cfg(not(all(target_os = "linux", feature = "host-capture")))]
+        let file = std::fs::File::open(path)?;
+        file.take(16 * 1024 + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() <= 16 * 1024, "settings file too large");
         let settings: Self = if host {
             #[derive(Deserialize)]

@@ -95,9 +95,11 @@ impl Configuration {
 }
 #[derive(Default)]
 pub struct Meters {
+    #[cfg(all(target_os = "linux", feature = "host-capture"))]
+    pub(crate) linux: crate::linux_host::Output,
     #[cfg(all(windows, feature = "devices"))]
     pub(crate) driver_pointer: std::sync::Mutex<Option<crate::vdd::Pointer>>,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) capture_spacing_us: AtomicU32,
     pub av1_full: AtomicBool,
     #[cfg(all(windows, feature = "native-encoders"))]
@@ -122,7 +124,7 @@ pub struct Meters {
     pub prepare_peak: AtomicU32,
     pub encode_peak: AtomicU32,
 }
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 impl Meters {
     pub(crate) fn record_encode(&self, us: u32) {
         self.encode.store(us, Ordering::Relaxed);
@@ -247,7 +249,7 @@ impl Worker {
         mode: u8,
         video: crate::config::Video,
         rate: u32,
-        mut open: impl FnMut(crate::config::Stream) -> Self,
+        mut open: impl FnMut(crate::config::Stream, usize) -> Self,
     ) {
         let count = crate::control::display_count(mode) - 1;
         // Called on every idle turn. Preserve an unchanged group, but reset the
@@ -258,13 +260,16 @@ impl Worker {
         }
         self.extra.truncate(count);
         while self.extra.len() < count {
-            self.extra.push(open(crate::config::Stream {
-                display: 2,
-                video,
-                slice_rows: self.meters.slice_rows.load(Ordering::Relaxed),
-                encoder: self.meters.encoder.clone(),
-                port_mapping: false,
-            }));
+            self.extra.push(open(
+                crate::config::Stream {
+                    display: 2,
+                    video,
+                    slice_rows: self.meters.slice_rows.load(Ordering::Relaxed),
+                    encoder: self.meters.encoder.clone(),
+                    port_mapping: false,
+                },
+                self.extra.len() + 1,
+            ));
         }
         if usize::from(self.meters.pointer_output.load(Ordering::Acquire)) > count {
             self.meters.pointer_output.store(0, Ordering::Release);
@@ -497,6 +502,8 @@ impl Drop for Worker {
         // Channel closure is the single shutdown signal for both poll and reserve.
         // Close before join, including when a network future is cancelled.
         // This releases a producer blocked on the one-slot handoff.
+        #[cfg(all(target_os = "linux", feature = "host-capture"))]
+        self.meters.linux.stop.store(true, Ordering::Release);
         self.frames.close();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -804,28 +811,28 @@ mod tests {
         };
         let mut group = create();
         assert_eq!(group.receive().await.unwrap().unwrap().output_index, 0);
-        group.resize_group(0, Default::default(), 60_000_000, |_| panic!());
+        group.resize_group(0, Default::default(), 60_000_000, |_, _| panic!());
         group.generations[0] = 42;
         group.continuation = Some(0);
         let epoch = group.combined;
-        group.resize_group(2, Default::default(), 60_000_000, |_| {
+        group.resize_group(2, Default::default(), 60_000_000, |_, _| {
             panic!("single screen")
         });
         assert_eq!(group.combined, epoch.wrapping_add(1));
         assert_eq!(group.generations, [0; 3]);
         assert!(group.continuation.is_none());
-        group.resize_group(2, Default::default(), 60_000_000, |_| panic!());
+        group.resize_group(2, Default::default(), 60_000_000, |_, _| panic!());
         assert_eq!(group.combined, epoch.wrapping_add(1));
         for (mode, n) in [(4, 2), (5, 3), (4, 2), (2, 1), (5, 3)] {
             let before = group.combined;
             group.generations.fill(7);
             group.meters.av1_full.store(true, Ordering::Relaxed);
-            group.resize_group(mode, Default::default(), 60_000_000, |request| {
+            group.resize_group(mode, Default::default(), 60_000_000, |request, _| {
                 assert_eq!(request.display, 2);
                 assert!(!request.port_mapping);
                 create()
             });
-            group.resize_group(mode, Default::default(), 60_000_000, |_| {
+            group.resize_group(mode, Default::default(), 60_000_000, |_, _| {
                 panic!("reopened unchanged display")
             });
             assert_eq!(group.generations, [0; 3]);

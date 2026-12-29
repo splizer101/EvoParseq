@@ -1,0 +1,85 @@
+name: Linux host
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/linux-host, evoparsec-next]
+  pull_request:
+    branches: [evoparsec-next]
+permissions:
+  contents: read
+concurrency:
+  group: linux-host-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host:
+    name: Native host / ${{ matrix.distro }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu
+            image: ubuntu:24.04
+          - distro: fedora
+            image: fedora:latest
+          - distro: arch
+            image: archlinux:base-devel
+    container: ${{ matrix.image }}
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - name: Install native development libraries
+        shell: bash
+        run: |
+          case "${{ matrix.distro }}" in
+          ubuntu)
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              ca-certificates curl git python-is-python3 golang-go build-essential pkg-config \
+              libsecret-1-dev libglib2.0-dev libpipewire-0.3-dev libdrm-dev libva-dev \
+              libgbm-dev libepoxy-dev libxcb1-dev libxcb-dri3-dev libxcb-xtest0-dev \
+              libxcb-randr0-dev libxcb-xfixes0-dev libpulse-dev libvo-aacenc-dev libffmpeg-nvenc-dev
+            ;;
+          fedora)
+            dnf -y install ca-certificates git gcc-c++ make pkgconf-pkg-config \
+              libsecret-devel glib2-devel pipewire-devel libdrm-devel libva-devel \
+              mesa-libgbm-devel libepoxy-devel libxcb-devel pulseaudio-libs-devel
+            ;;
+          arch)
+            pacman -Syu --noconfirm --needed ca-certificates git curl base-devel libsecret \
+              glib2 libpipewire libdrm libva mesa libepoxy libxcb libpulse
+            ;;
+          esac
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          components: clippy
+      - name: Test the shared host, Linux receiver and CLI
+        run: |
+          cargo test --locked --lib --features devices,nvenc,native-encoders
+          cargo test --locked --lib --features linux-client
+          cargo test --locked --manifest-path host/Cargo.toml
+          cargo clippy --locked --features devices,nvenc,native-encoders --all-targets --no-deps -- -D warnings
+          cargo clippy --locked --manifest-path host/Cargo.toml --all-targets --no-deps -- -D warnings
+      - name: Include the optional verified Tailcat library
+        if: matrix.distro == 'ubuntu'
+        run: bash scripts/build-tailcat.sh
+      - name: Package and smoke test the native executable
+        run: |
+          ./host/linux/build.sh
+          tar xzf dist/EvoParseq-Host-x86_64-unknown-linux-gnu.tar.gz
+          cd EvoParseq-Host-x86_64-unknown-linux-gnu
+          ./evoparseq-host --help
+          ./evoparseq-host --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: EvoParseq-Host-${{ matrix.distro }}-x86_64
+          path: dist/*.tar.gz
+          if-no-files-found: error

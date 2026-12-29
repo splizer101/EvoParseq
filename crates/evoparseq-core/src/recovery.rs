@@ -242,7 +242,7 @@ impl Pacer {
     }
     // Cap accumulated tokens on large recovery pictures only. Leave
     // enough credit to fit the existing TTL including one-way transit.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn shape_recovery(&mut self, now: u64, bytes: usize, ttl: u8, transit: u64) -> bool {
         let rate = u128::from(self.bitrate);
         let slack = (u64::from(ttl) * 10_000).saturating_sub(transit.saturating_add(3_000));
