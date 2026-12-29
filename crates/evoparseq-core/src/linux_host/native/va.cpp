@@ -1,4 +1,5 @@
 #include "desktop.hpp"
+#include "vpl.hpp"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <va/va.h>
@@ -119,6 +120,7 @@ void import_frame(const Frame &src, Surface &out) {
 }
 struct Va final : Encoder {
     Fd fd;
+    std::unique_ptr<Vpl> av1;
     VADisplay display = nullptr;
     VAConfigID config = VA_INVALID_ID, vpp_config = VA_INVALID_ID;
     VAContextID encoder = VA_INVALID_ID, vpp = VA_INVALID_ID;
@@ -142,12 +144,14 @@ struct Va final : Encoder {
             vaDestroyConfig(display, vpp_config);
         if (surfaces[0] != VA_INVALID_SURFACE)
             vaDestroySurfaces(display, surfaces, 3);
+        av1.reset();
         vaTerminate(display);
     }
     void open(Config c, const char *path) {
         cfg = c;
-        check(c.codec == 1 || c.codec == 2, "unsupported VA codec");
-        check(c.codec == 1 || ((c.width | c.height) & 7) == 0,
+        check(c.codec == 1 || c.codec == 2 || (c.vendor == 0x8086 && c.codec == 3),
+              "unsupported VA codec");
+        check(c.codec != 2 || ((c.width | c.height) & 7) == 0,
               "HEVC driver path requires eight-pixel alignment");
         fd.value = ::open(path, O_RDWR | O_CLOEXEC);
         check(fd.value >= 0, "cannot open DRM render node");
@@ -156,6 +160,13 @@ struct Va final : Encoder {
         check(d, "no VA display");
         ok(vaInitialize(d, &major, &minor));
         display = d;
+        if (c.codec == 3) {
+            av1 = std::make_unique<Vpl>();
+            av1->open(c, display);
+            ok(vaCreateConfig(d, VAProfileNone, VAEntrypointVideoProc, nullptr, 0, &vpp_config));
+            ok(vaCreateContext(d, vpp_config, c.width, c.height, VA_PROGRESSIVE, nullptr, 0, &vpp));
+            return;
+        }
         auto profile = c.codec == 1 ? VAProfileH264High
                        : c.ten      ? VAProfileHEVCMain10
                                     : VAProfileHEVCMain;
@@ -341,10 +352,19 @@ struct Va final : Encoder {
         params.surface_color_standard = VAProcColorStandardNone;
         params.input_color_properties.color_range = VA_SOURCE_RANGE_FULL;
         params.output_color_properties.color_range = VA_SOURCE_RANGE_REDUCED;
-        Buffers convert(display, vpp);
-        convert.add(VAProcPipelineParameterBufferType, params);
-        convert.submit(surfaces[0]);
-        ok(vaSyncSurface(display, surfaces[0]));
+        VARectangle visible{0, 0, uint16_t(cfg.width), uint16_t(cfg.height)};
+        params.output_region = &visible;
+        auto write = [&](VASurfaceID output) {
+            Buffers convert(display, vpp);
+            convert.add(VAProcPipelineParameterBufferType, params);
+            convert.submit(output);
+            ok(vaSyncSurface(display, output));
+        };
+        if (av1) {
+            av1->encode(display, force, rate, bytes, write);
+            return;
+        }
+        write(surfaces[0]);
         if (force || frame >= 240)
             frame = 0;
         Buffers b(display, encoder);
@@ -392,3 +412,5 @@ std::unique_ptr<Encoder> va_encoder(const Config &cfg, const char *path) {
     v->open(cfg, path);
     return v;
 }
+
+extern "C" bool epq_vpl_available() { return Vpl{}.available(); }

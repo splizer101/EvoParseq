@@ -170,3 +170,35 @@ fn ignores_initial_selection_and_echoes() {
     c.observe(Some("restored".into()));
     assert_eq!(c.serial, 2);
 }
+
+#[test]
+#[ignore = "requires an isolated Xvfb session with xclip"]
+fn isolated_x11_selection_respects_generation_and_revocation() {
+    assert_eq!(std::env::var("EVOPARSEQ_ISOLATED_X11").as_deref(), Ok("1"));
+    let meters = Arc::new(Meters::default());
+    let clipboard = Clipboard::new(meters.clone());
+    assert!(clipboard.write(0, "blocked", 0).is_none());
+    *meters.linux.target.lock().unwrap() = Some(Target::X11);
+    let mut child = Clipboard::command(false, true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"initial").unwrap();
+    assert!(child.wait().unwrap().success());
+    clipboard
+        .cache
+        .lock()
+        .unwrap()
+        .observe(Clipboard::fetch(false));
+    assert_eq!(clipboard.read(0).as_deref(), Some("initial"));
+    assert_eq!(clipboard.write(0, "paired", 0), Some(1));
+    assert_eq!(Clipboard::fetch(false).as_deref(), Some("paired"));
+    assert_eq!(clipboard.write(0, "stale", 0), None);
+    meters
+        .linux
+        .stop
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(clipboard.write(0, "revoked", 1), None);
+    assert_eq!(Clipboard::fetch(false).as_deref(), Some("paired"));
+}

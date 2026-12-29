@@ -290,3 +290,52 @@ fn make_codes_include_modifiers_keypad_and_media() {
     }
     assert_eq!(evdev(255), None);
 }
+
+#[test]
+#[ignore = "requires an isolated Xvfb session with XTEST and xdotool"]
+fn isolated_x11_pointer_tracks_the_selected_output() {
+    assert_eq!(std::env::var("EVOPARSEQ_ISOLATED_X11").as_deref(), Ok("1"));
+    let meters = Meters::default();
+    *meters.output.lock().unwrap() = Some([100, 100, 301, 401]);
+    let sample = State {
+        input: ABSOLUTE,
+        x: u16::MAX,
+        y: u16::MAX,
+        ..Default::default()
+    };
+    let mut seat = Seat::open(State::default()).unwrap();
+    assert!(seat.sync(sample, &meters).is_err());
+    *meters.linux.target.lock().unwrap() = Some(Target::ViewOnly);
+    assert!(seat.sync(sample, &meters).is_err());
+    *meters.linux.target.lock().unwrap() = Some(Target::X11);
+    seat.sync(sample, &meters).unwrap();
+    let read = |a: &str| {
+        let output = std::process::Command::new("xdotool")
+            .args(["getmouselocation", "--shell"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .any(|line| line == a)
+    };
+    assert!(read("X=300") && read("Y=400"));
+    let relative = State {
+        input: RELATIVE,
+        x: 0,
+        y: 0,
+        ..sample
+    };
+    seat.sync(relative, &meters).unwrap();
+    seat.sync(
+        State {
+            x: 6,
+            y: u16::MAX,
+            ..relative
+        },
+        &meters,
+    )
+    .unwrap();
+    assert!(read("X=306") && read("Y=399"));
+}

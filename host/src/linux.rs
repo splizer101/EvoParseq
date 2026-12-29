@@ -52,13 +52,13 @@ fn doctor() -> Result<()> {
             }
         );
     }
-    let (nv, aac) = evoparseq_core::linux_host::build_features();
+    let (nv, aac, vpl) = evoparseq_core::linux_host::build_features();
     let nvidia = if nv == 0 {
         "absent".into()
     } else {
         format!("API {nv}")
     };
-    println!("Video backends VA-API, NVENC {nvidia}. Audio stereo PCM, AAC available={aac}");
+    println!("Video backends VA-API, NVENC {nvidia}, oneVPL dispatcher={vpl}. Audio stereo PCM, AAC available={aac}");
     for cmd in ["timeout", "wl-copy", "wl-paste", "xclip"] {
         let present = std::env::var_os("PATH").is_some_and(|path| {
             use std::os::unix::fs::PermissionsExt;

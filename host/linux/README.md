@@ -140,12 +140,20 @@ Secret Service entries only if you intend to retire the identity.
 | Xorg | Requires DRI3 1.2 pixmap export, a 24- or 30-bit root, XTEST for control, XFixes for cursor shape, and RandR 1.5 for monitor selection. Reconnect after hotplug. XWayland cannot capture the whole desktop. |
 | GPU | Requires access to a DRM render node and a matching hardware driver. The client can select a specific host adapter. A GPU must support importing the captured buffer as well as the selected encoder profile. |
 | VA-API | H.264 High or HEVC Main/Main10 with CBR, driver-generated headers and hardware video processing. HEVC dimensions must be multiples of eight. Intel and AMD support depends on the installed driver and firmware. |
+| Intel AV1 | Requires oneVPL 2.8+ headers, the dispatcher and an Intel GPU runtime supporting hardware AV1 on the selected VA display. The host writes directly to the encoder’s NV12 or P010 input through VA video processing. |
 | NVIDIA | Requires NVENC-enabled build, compatible `libnvidia-encode.so.1`, GBM, EGL DMA-BUF import and OpenGL. Supports requests for H.264, HEVC, AV1, ten-bit SDR, HEVC 4:4:4 and the experimental EvoHEVC profile subject to hardware and receiver limits. |
 | Displays | The shared protocol can group up to three outputs. Xorg uses existing physical monitors. Wayland virtual outputs require portal support and may need a separate approval per output. Encoded dimensions scale the image. The host does not change physical monitor modes. |
 | Audio | PulseAudio or PipeWire's Pulse server supplies the default output monitor at 48 kHz stereo. PCM works without an AAC library. AAC-LC requires the optional build support and `libvo-aacenc.so.0`. |
 | Input | Keyboard, absolute and relative pointer, buttons and wheel. Virtual controllers and rumble use user access to `/dev/uinput`. That access can create other input devices, so keep it limited to trusted accounts. Do not run the host as root. |
 | Clipboard | Text exchange needs GNU `timeout` and `xclip` on Xorg or `wl-copy` and `wl-paste` on a compatible Wayland compositor. The initial selection is excluded. |
 | Decoding | The receiving Linux desktop client uses its existing Vulkan Video decoder. A host sending its desktop needs an encoder. The client must support the selected profile. |
+
+On Xorg, list monitors with `xrandr --listactivemonitors`. Set
+`EVOPARSEQ_X11_MONITOR=DP-1` to choose one physical monitor by its RandR
+monitor name. A virtual or grouped request needs a local assignment such as
+`EVOPARSEQ_X11_VIRTUAL_OUTPUTS=VIRTUAL1,VIRTUAL2`. Only list existing
+monitors you intend to share. The host rejects a missing name or slot instead
+of capturing the primary monitor. These variables do not create new outputs.
 
 `EVOPARSEQ_CAPTURE=auto` prefers Wayland in mixed sessions. Use `x11` for
 native Xorg, `portal` to require RemoteDesktop, or `screencast` for a
@@ -159,7 +167,7 @@ access. Omit this variable for fresh consent requests.
 This is a signed-in user-session host. It has no pre-login control, secure
 desktop access, Xorg virtual display driver, or HDR
 output. A ten-bit buffer alone cannot establish the required HDR transfer
-function. VA-API AV1 and software video fallback are unavailable. Actual
+function. AV1 on AMD and software video fallback are unavailable. Actual
 driver interoperability and performance require measurements on hardware.
 
 The application does not map raw desktop pixels into CPU memory. On Xorg
@@ -190,10 +198,10 @@ can use the following development packages.
 sudo apt install build-essential pkg-config libsecret-1-dev libglib2.0-dev \
   libpipewire-0.3-dev libdrm-dev libva-dev libgbm-dev libepoxy-dev libxcb1-dev \
   libxcb-dri3-dev libxcb-xtest0-dev libxcb-randr0-dev libxcb-xfixes0-dev libpulse-dev
-sudo apt install libvo-aacenc-dev libffmpeg-nvenc-dev libgtk-3-dev
+sudo apt install libvo-aacenc-dev libffmpeg-nvenc-dev libvpl-dev libgtk-3-dev
 ```
 
-The second command supplies optional AAC support, the NVENC API header and GTK 3 for the tray.
+The second command supplies optional AAC support, NVENC and oneVPL headers, and GTK 3 for the tray.
 The video path does not invoke or link FFmpeg. On other distributions use
 `vo-aacenc` and NVIDIA Video Codec SDK 12+ headers in the compiler's include
 path as `nvEncodeAPI.h` or `ffnvcodec/nvEncodeAPI.h`. For Fedora and Arch,

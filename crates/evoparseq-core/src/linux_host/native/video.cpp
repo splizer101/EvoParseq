@@ -28,10 +28,11 @@ Capture *epq_new() noexcept { return new (std::nothrow) Capture; }
 void epq_free(Capture *c) { delete c; }
 const char *epq_error(Capture *c) { return c->error.c_str(); }
 int epq_source(Capture *c, unsigned backend, unsigned slot, unsigned fps, unsigned mode,
-               const uint8_t *cancel) {
+               const uint8_t *cancel, const char *name) {
     return c->run([&] {
         c->source.reset();
-        auto source = backend ? portal(fps, slot, backend == 1, mode == 2, cancel) : x11(slot);
+        auto source =
+            backend ? portal(fps, slot, backend == 1, mode == 2, cancel) : x11(slot, name);
         c->source = std::move(source);
         return 0;
     });

@@ -117,6 +117,32 @@ fn backend(choice: &str, wayland: bool, x11: bool) -> Result<Backend> {
         _ => bail!("no compatible desktop session; run on Xorg or use the Wayland portal"),
     }
 }
+// A remote request for a private or grouped output must never implicitly
+// select the physical desktop. Only the local owner can assign RandR names.
+fn monitor(choice: Option<&str>, slot: usize, virtual_output: bool) -> Result<Option<CString>> {
+    let Some(value) = choice else {
+        ensure!(
+            !virtual_output && slot == 0,
+            "set EVOPARSEQ_X11_VIRTUAL_OUTPUTS to approved RandR monitors"
+        );
+        return Ok(None);
+    };
+    let names: Vec<_> = value.split(',').map(str::trim).collect();
+    ensure!(
+        names.len() <= if virtual_output { 3 } else { 1 },
+        "invalid X11 monitor count"
+    );
+    for (index, name) in names.iter().enumerate() {
+        ensure!(
+            !name.is_empty() && name.len() <= 255 && !names[..index].contains(name),
+            "invalid or duplicate X11 monitor"
+        );
+    }
+    let name = names
+        .get(slot)
+        .context("no X11 monitor assigned to this display slot")?;
+    Ok(Some(CString::new(*name)?))
+}
 fn environment() -> Result<Backend> {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
         || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland");
@@ -147,7 +173,8 @@ impl Config {
         ensure!(!v.hdr, EncoderIssue::HdrFormat);
         ensure!(!v.full_chroma || vendor == 0x10de, EncoderIssue::Chroma);
         ensure!(
-            !(v.evohevc || v.codec == VideoCodec::Av1) || vendor == 0x10de,
+            (!v.evohevc || vendor == 0x10de)
+                && (v.codec != VideoCodec::Av1 || matches!(vendor, 0x8086 | 0x10de)),
             EncoderIssue::Unsupported(v.codec)
         );
         Ok(Self {
@@ -198,11 +225,12 @@ struct Picture {
     cursor: Cursor,
 }
 /// NVENC header version and AAC runtime presence. Actual encoding needs a compatible driver.
-pub fn build_features() -> (u32, bool) {
+pub fn build_features() -> (u32, bool, bool) {
     // SAFETY: nullary native probes return values without opening a device.
-    unsafe { (epq_nv_api(), epq_has_aac()) }
+    unsafe { (epq_nv_api(), epq_has_aac(), epq_vpl_available()) }
 }
 unsafe extern "C" {
+    fn epq_vpl_available() -> bool;
     fn epq_nv_api() -> u32;
     fn epq_has_aac() -> bool;
     fn epq_new() -> *mut c_void;
@@ -216,6 +244,7 @@ unsafe extern "C" {
         fps: u32,
         mode: u32,
         stop: *const AtomicBool,
+        monitor: *const c_char,
     ) -> i32;
     fn epq_poll(p: *mut c_void, out: *mut Picture, force: bool, rate: u32) -> i32;
 }
@@ -315,7 +344,23 @@ impl Desktop {
         *m.output.lock().unwrap() = None;
         *m.linux.pointer.lock().unwrap() = None;
         self.cursor_serial = None;
-        // SAFETY: the Arc keeps the cancellation flag alive throughout the call.
+        let name = if self.backend == Backend::X11 {
+            let key = if mode == 2 {
+                "EVOPARSEQ_X11_VIRTUAL_OUTPUTS"
+            } else {
+                "EVOPARSEQ_X11_MONITOR"
+            };
+            let configured = std::env::var_os(key)
+                .map(|v| {
+                    v.into_string()
+                        .map_err(|_| anyhow::anyhow!("invalid monitor name"))
+                })
+                .transpose()?;
+            monitor(configured.as_deref(), m.linux.slot, mode == 2)?
+        } else {
+            None
+        };
+        // SAFETY: both the monitor name and cancellation flag remain valid during setup.
         self.handle.check(unsafe {
             epq_source(
                 self.handle.0.as_ptr(),
@@ -324,6 +369,7 @@ impl Desktop {
                 self.video.fps,
                 u32::from(mode),
                 &m.linux.stop,
+                name.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
             )
         })?;
         self.started = Instant::now();
@@ -362,6 +408,15 @@ impl Desktop {
         if let Some((sample, _)) = &mut *state {
             sample.position = Some((c.x, c.y));
         }
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // Withdraw device access immediately on a portal close or encoder error,
+        // even when the sender is still draining a final compressed packet.
+        *self.meters.linux.target.lock().unwrap() = None;
+        *self.meters.linux.pointer.lock().unwrap() = None;
+        *self.meters.output.lock().unwrap() = None;
     }
 }
 impl Source for Desktop {
@@ -480,14 +535,8 @@ impl Source for Desktop {
                 ),
             });
         }
-        m.active.store(
-            if self.backend != Backend::X11 && self.mode == 2 {
-                2
-            } else {
-                0
-            },
-            Ordering::Release,
-        );
+        m.active
+            .store(if self.mode == 2 { 2 } else { 0 }, Ordering::Release);
         // SAFETY: the nonempty compressed bitstream is owned by Capture.
         Ok(Some(
             unsafe { std::slice::from_raw_parts(frame.data, frame.size) }.to_vec(),
@@ -497,6 +546,20 @@ impl Source for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_and_grouped_displays_require_distinct_explicit_randr_names() {
+        assert_eq!(monitor(None, 0, false).unwrap(), None);
+        assert!(monitor(None, 0, true).is_err());
+        assert!(monitor(Some("a"), 1, true).is_err());
+        for bad in ["", "a,", "a,a", "a,b,c,d"] {
+            assert!(monitor(Some(bad), 0, true).is_err());
+        }
+        assert!(monitor(Some("a,b"), 0, false).is_err());
+        assert_eq!(
+            monitor(Some("a, b"), 1, true).unwrap().unwrap().as_bytes(),
+            b"b"
+        );
+    }
     #[test]
     fn no_device_access_before_consent_or_after_shutdown() {
         let output = Output::new(1, true);
@@ -547,7 +610,8 @@ mod tests {
         v.video.hdr = false;
         v.video.full_chroma = false;
         v.video.codec = VideoCodec::Av1;
-        assert!(Config::new(v, 0x8086).is_err());
+        assert!(Config::new(v, 0x1002).is_err());
+        assert_eq!(Config::new(v, 0x8086).unwrap().codec, 3);
         assert_eq!(Config::new(v, 0x10de).unwrap().codec, 3);
     }
 }

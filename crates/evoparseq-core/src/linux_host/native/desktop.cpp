@@ -43,7 +43,7 @@ struct XSource final : Source, Display {
     Frame frame;
     bool fixes = false;
     std::unique_ptr<xcb_xfixes_get_cursor_image_reply_t, decltype(&free)> image{nullptr, free};
-    explicit XSource(unsigned slot) {
+    XSource(unsigned slot, const char *requested) {
         open();
         auto ver =
             reply(xcb_dri3_query_version_reply(conn, xcb_dri3_query_version(conn, 1, 2), nullptr));
@@ -62,15 +62,26 @@ struct XSource final : Source, Display {
                 conn, xcb_randr_get_monitors(conn, root->root, true), nullptr));
             check(r && slot < r->nMonitors, "requested X11 monitor is unavailable");
             auto m = xcb_randr_get_monitors_monitors_iterator(r.get());
-            for (unsigned i = 0; i < slot && m.rem; i++)
-                xcb_randr_monitor_info_next(&m);
-            check(m.rem, "invalid RandR monitor");
+            if (requested) {
+                while (m.rem) {
+                    auto atom = reply(xcb_get_atom_name_reply(
+                        conn, xcb_get_atom_name(conn, m.data->name), nullptr));
+                    if (atom && strlen(requested) == atom->name_len &&
+                        memcmp(requested, xcb_get_atom_name_name(atom.get()), atom->name_len) == 0)
+                        break;
+                    xcb_randr_monitor_info_next(&m);
+                }
+            } else {
+                for (unsigned i = 0; i < slot && m.rem; i++)
+                    xcb_randr_monitor_info_next(&m);
+            }
+            check(m.rem, "configured RandR monitor is unavailable");
             left = m.data->x;
             top = m.data->y;
             width = m.data->width;
             height = m.data->height;
         } else
-            check(slot == 0, "multiple X11 outputs require RandR 1.5");
+            check(!requested && slot == 0, "named X11 outputs require RandR 1.5");
         check(width > 0 && height > 0 && left >= 0 && top >= 0 &&
                   left + width <= root->width_in_pixels && top + height <= root->height_in_pixels,
               "invalid X11 output geometry");
@@ -154,7 +165,9 @@ const SecretSchema schema = {
     nullptr,
     nullptr};
 } // namespace
-std::unique_ptr<Source> x11(unsigned slot) { return std::make_unique<XSource>(slot); }
+std::unique_ptr<Source> x11(unsigned slot, const char *name) {
+    return std::make_unique<XSource>(slot, name);
+}
 extern "C" {
 bool epq_store(const char *id, const char *text) {
     return secret_password_store_sync(&schema, SECRET_COLLECTION_DEFAULT, "EvoParseq Host", text,
