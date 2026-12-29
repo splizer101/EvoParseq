@@ -1104,7 +1104,11 @@ async fn reused_socket_keeps_an_authenticated_reply_arriving_before_its_publicat
     let a = Keys::generate();
     let b = Keys::generate();
     let mut am = f.inbox(a.clone(), b.public_key(), "reuse-a").await;
-    let _bm = f.inbox(b.clone(), a.public_key(), "reuse-b").await;
+    let mut bm = f.inbox(b.clone(), a.public_key(), "reuse-b").await;
+    // start() returns after the first successful probe. Drain the others before
+    // measuring new sockets so background setup cannot count as a publication.
+    while am.startup_probes.join_next().await.is_some() {}
+    while bm.startup_probes.join_next().await.is_some() {}
     am.healthy.get_mut(&f.urls[0]).unwrap().0 = 1;
     am.healthy.get_mut(&f.urls[1]).unwrap().0 = u64::MAX / 2;
     let request = Signal::new(session_id().unwrap(), Body::Reject).unwrap();

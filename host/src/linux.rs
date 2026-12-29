@@ -2,7 +2,7 @@
 use super::*;
 use anyhow::Context;
 use evoparseq_core::{
-    config::{validate_peers, Settings, Video, VideoCodec},
+    config::{Settings, Video, VideoCodec},
     host_status::HostStatus,
     identity,
     linux_host::{gpu, Desktop},
@@ -10,7 +10,7 @@ use evoparseq_core::{
     session,
 };
 use std::{
-    fs::{self, OpenOptions},
+    fs::OpenOptions,
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::Path,
@@ -63,7 +63,7 @@ fn doctor() -> Result<()> {
         let present = std::env::var_os("PATH").is_some_and(|path| {
             use std::os::unix::fs::PermissionsExt;
             std::env::split_paths(&path).any(|dir| {
-                fs::metadata(dir.join(cmd))
+                std::fs::metadata(dir.join(cmd))
                     .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
             })
         });
@@ -94,21 +94,7 @@ fn doctor() -> Result<()> {
     Ok(())
 }
 fn pair(id: &str, path: &str, peer: &str, others: &[String]) -> Result<()> {
-    evoparseq_core::secure::Peer::parse(peer)?;
-    validate_peers(peer, others)?;
-    let public = identity::public_pairing_key(Path::new(id))?;
-    ensure!(
-        peer != public && !others.contains(&public),
-        "use the client's public key, not this host key"
-    );
-    let settings = serde_json::json!({"identity":fs::canonicalize(id)?,"peer":peer,"peers":others});
-    let mut f = OpenOptions::new()
-        .write(true)
-        .mode(0o600)
-        .create_new(true)
-        .open(path)?;
-    serde_json::to_writer_pretty(&mut f, &settings)?;
-    f.sync_all()?;
+    evoparseq_host::user_session::pair(Path::new(id), Path::new(path), peer, others)?;
     println!(
         "Authorized {} client(s). Restart the host after changing permissions.",
         others.len() + 1
@@ -175,6 +161,7 @@ fn capture(path: &str, frames: &str, args: &[String]) -> Result<()> {
     Ok(())
 }
 fn serve(path: &str, flags: &[String]) -> Result<()> {
+    let _lock = evoparseq_host::user_session::lock(Path::new(path))?;
     let mut settings = Settings::read_host(Path::new(path))?;
     if std::env::var("EVOPARSEQ_CAPTURE").as_deref() == Ok("screencast") {
         settings.permissions.input = false;
@@ -236,7 +223,7 @@ pub(super) fn run() -> Result<()> {
             identity::create(path)?;
             println!("{}", identity::public_pairing_key(path)?);
         }
-        ("key", [path]) => println!("{}", identity::public_pairing_key(Path::new(path))?),
+        ("key", [path]) => println!("{}", identity::load_secure(Path::new(path))?.public),
         ("pair", [id, path, peer, others @ ..]) => pair(id, path, peer, others)?,
         ("receive", [path, output]) => {
             let settings = Settings::read(Path::new(path))?;
@@ -254,6 +241,7 @@ pub(super) fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
     #[test]
     fn diagnostic_profiles_use_wire_limits() {

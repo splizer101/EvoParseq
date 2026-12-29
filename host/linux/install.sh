@@ -23,6 +23,25 @@ mkdir -p "$bin" "$settings"
 tmp=$(mktemp -d "$bin/.epq.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 install -m 755 evoparseq-host "$tmp/evoparseq-host"
+if [ -x evoparseq-host-tray ]; then
+    install -m 755 evoparseq-host-tray "$tmp/evoparseq-host-tray"
+    mv -f "$tmp/evoparseq-host-tray" "$bin/"
+    case "$bin" in
+        *[!A-Za-z0-9_./\ -]*) echo "Run the tray directly with this home path." >&2 ;;
+        *)
+            cat >"$tmp/tray.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=EvoParseq Host
+Exec="$bin/evoparseq-host-tray"
+Icon=computer
+Categories=Network;RemoteAccess;
+Terminal=false
+EOF
+            install -Dm644 "$tmp/tray.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/evoparseq-host.desktop"
+            ;;
+    esac
+fi
 if [ -f libtailcat.so ]; then
     install -m 755 libtailcat.so "$tmp/libtailcat.so"
     mv -f "$tmp/libtailcat.so" "$bin/"

@@ -6,6 +6,7 @@ mod controller;
 mod firewall;
 #[cfg(windows)]
 mod ipc;
+pub mod layout;
 #[cfg(windows)]
 mod lifecycle;
 #[cfg(windows)]
@@ -16,6 +17,8 @@ mod process;
 mod service;
 #[cfg(windows)]
 mod tray;
+#[cfg(target_os = "linux")]
+pub mod user_session;
 #[cfg(windows)]
 mod worker;
 #[cfg(windows)]

@@ -9,7 +9,7 @@ case "$target" in
 esac
 pkg-config --print-errors --exists libsecret-1 gio-unix-2.0 libpipewire-0.3 \
     libdrm libva-drm gbm epoxy xcb xcb-dri3 xcb-xtest xcb-randr xcb-xfixes libpulse
-cargo build --release --locked --target "$target" --manifest-path host/Cargo.toml --bin evoparseq-host
+cargo build --release --locked --target "$target" --manifest-path host/Cargo.toml --bins
 name=EvoParseq-Host-$target
 mkdir -p dist
 work=$(mktemp -d "dist/.host.XXXXXXXX")
@@ -17,6 +17,10 @@ trap 'rm -rf "$work"' EXIT
 stage="$work/$name"
 mkdir "$stage"
 cp "${CARGO_TARGET_DIR:-host/target}/$target/release/evoparseq-host" "$stage/"
+if pkg-config --exists gtk+-3.0; then
+    cp "${CARGO_TARGET_DIR:-host/target}/$target/release/evoparseq-host-tray" "$stage/"
+    "$stage/evoparseq-host-tray" --version
+fi
 cp host/linux/README.md host/linux/evoparseq-host.service host/linux/install.sh host/linux/test-capture.sh \
     LICENSE GPU-EXCEPTION.md THIRD-PARTY.txt host/THIRD_PARTY_NOTICES.md "$stage/"
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ -s libtailcat.so ]; then

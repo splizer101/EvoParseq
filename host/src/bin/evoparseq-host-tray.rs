@@ -29,5 +29,24 @@ fn main() {
         std::process::exit(1);
     }
 }
-#[cfg(not(windows))]
-fn main() {}
+#[cfg(linux_gtk)]
+#[path = "../../../shared/src/connection_log.rs"]
+mod connection_log;
+#[cfg(linux_gtk)]
+#[path = "../../../shared/src/event_log.rs"]
+mod event_log;
+#[cfg(linux_gtk)]
+#[path = "../linux_ui.rs"]
+mod linux_ui;
+#[cfg(linux_gtk)]
+fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("EvoParseq host tray {} GTK 3", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    linux_ui::run()
+}
+#[cfg(not(any(windows, linux_gtk)))]
+fn main() -> anyhow::Result<()> {
+    anyhow::bail!("Build with GTK 3 development files for the desktop tray, or run evoparseq-host")
+}

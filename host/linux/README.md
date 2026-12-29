@@ -31,7 +31,31 @@ package uses system libraries. Other architectures, older glibc versions and
 different C libraries require a compatible native build. Driver, portal and
 codec support vary independently of the distribution.
 
-## Pair and start
+## Pair using the desktop window
+
+If the package includes GTK 3 support, run `./evoparseq-host-tray` or open
+**EvoParseq Host** from the application menu after installation. Unlock the
+desktop keyring if prompted. The window creates an identity on first use.
+
+1. Select **Copy host key** or **Show QR code** and give the host public key to
+   the client. Verify both public keys over a trusted channel.
+2. Paste each permitted client's complete public key on its own line and
+   select **Save client keys**.
+3. Select **Connect** to accept sessions. **Disconnect** ends the active
+   session and stops listening. **Reconnect** restarts the listener.
+4. Keep the window open or minimized while hosting. Desktop indicators
+   require a compatible AppIndicator or Ayatana library and a panel that
+   supports it. **Close tray** also stops hosting.
+
+Saving an empty list revokes all clients. Saving changes during a session
+restarts the listener. File logging is optional and bounded. **Start with
+desktop session** creates a login entry for this executable, so install it
+first if you plan to move the extracted directory. Update downloads open the
+fork's Actions builds. Automatic release checks are unavailable. Use one
+front end per profile. Stop any foreground or systemd host before opening
+the tray. For view-only use the restricted terminal command below.
+
+## Pair and start from a terminal
 
 Use the same desktop account for every step. An unlocked Secret Service
 keyring on the session bus holds the private key. The identity file holds
@@ -47,7 +71,7 @@ mkdir -p "$dir"
 Add the printed public key to **Add host** on the client. Verify both public
 keys through a trusted channel. Copy the client's complete public key and
 replace the quoted example below. Run `init` only once. Use `key` instead
-of `init` to print the existing public key again.
+of `init` to print the existing public key again after verifying access to its keyring entry.
 
 ```sh
 ./evoparseq-host pair "$dir/host.id" "$dir/host-settings.json" 'epq1:CLIENT_PUBLIC_KEY'
@@ -101,7 +125,8 @@ integration, use the XDG entry. Avoid starting two copies.
 To update, stop the host and rerun the installer from the new package.
 To disable automatic startup, remove the EvoParseq Host login entry or run
 `systemctl --user disable --now evoparseq-host` as appropriate. To uninstall,
-remove the installed binary, its optional Tailcat library if installed only
+remove the binaries and any application entry under
+`~/.local/share/applications/evoparseq-host.desktop`, the optional Tailcat library if installed only
 for this host, and the corresponding entry under `$XDG_CONFIG_HOME`
 (default `~/.config`) in `autostart` or `systemd/user`. This leaves the
 identity and client allowlist intact. Delete those and their corresponding
@@ -132,7 +157,7 @@ each local setup. The compositor still decides whether to prompt or revoke
 access. Omit this variable for fresh consent requests.
 
 This is a signed-in user-session host. It has no pre-login control, secure
-desktop access, Windows-style tray, Xorg virtual display driver, or HDR
+desktop access, Xorg virtual display driver, or HDR
 output. A ten-bit buffer alone cannot establish the required HDR transfer
 function. VA-API AV1 and software video fallback are unavailable. Actual
 driver interoperability and performance require measurements on hardware.
@@ -165,10 +190,10 @@ can use the following development packages.
 sudo apt install build-essential pkg-config libsecret-1-dev libglib2.0-dev \
   libpipewire-0.3-dev libdrm-dev libva-dev libgbm-dev libepoxy-dev libxcb1-dev \
   libxcb-dri3-dev libxcb-xtest0-dev libxcb-randr0-dev libxcb-xfixes0-dev libpulse-dev
-sudo apt install libvo-aacenc-dev libffmpeg-nvenc-dev
+sudo apt install libvo-aacenc-dev libffmpeg-nvenc-dev libgtk-3-dev
 ```
 
-The second command supplies optional AAC support and the NVENC API header.
+The second command supplies optional AAC support, the NVENC API header and GTK 3 for the tray.
 The video path does not invoke or link FFmpeg. On other distributions use
 `vo-aacenc` and NVIDIA Video Codec SDK 12+ headers in the compiler's include
 path as `nvEncodeAPI.h` or `ffnvcodec/nvEncodeAPI.h`. For Fedora and Arch,
