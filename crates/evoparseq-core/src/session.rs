@@ -458,13 +458,17 @@ fn capture(mut stream: crate::config::Stream, permissions: crate::control::Permi
     if crate::control::display_count(mode) > 1 {
         stream.display = 2;
     }
-    let mut primary = capture_one(stream.clone(), 0, permissions);
+    let primary = capture_one(stream.clone(), 0, permissions);
     primary
         .meters
         .requested_group
         .store(mode, Ordering::Relaxed);
     #[cfg(feature = "devices")]
-    resize_group(&mut primary, mode, stream.video, stream.video.bitrate);
+    let primary = {
+        let mut worker = primary;
+        resize_group(&mut worker, mode, stream.video, stream.video.bitrate);
+        worker
+    };
     primary
 }
 #[cfg(all(feature = "host-capture", feature = "devices"))]

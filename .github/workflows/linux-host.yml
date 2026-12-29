@@ -67,8 +67,11 @@ jobs:
           ./host/linux/build-aac.sh "$RUNNER_TEMP/epq-aac"
           echo "EVOPARSEQ_AAC_PREFIX=$RUNNER_TEMP/epq-aac" >> "$GITHUB_ENV"
       - name: Test PipeWire DMA-BUF format negotiation and metadata validation
+        shell: bash
         run: |
-          c++ -std=gnu++17 -Wall -Wextra $(pkg-config --cflags libdrm libpipewire-0.3) host/linux/test-pipewire.cpp -o /tmp/test-pipewire
+          flags=$(pkg-config --cflags libdrm libpipewire-0.3)
+          read -r -a cflags <<< "$flags"
+          c++ -std=gnu++17 -Wall -Wextra "${cflags[@]}" host/linux/test-pipewire.cpp -o /tmp/test-pipewire
           /tmp/test-pipewire
       - name: Test the shared host, Linux receiver and CLI
         run: |
@@ -81,7 +84,7 @@ jobs:
         if: matrix.distro == 'ubuntu'
         run: |
           EVOPARSEQ_ISOLATED_X11=1 xvfb-run -a cargo test --locked --lib --features devices,nvenc,native-encoders isolated_x11_ -- --ignored --test-threads=1
-          sh host/linux/test-audio.sh
+          dbus-run-session -- sh host/linux/test-audio.sh
           xvfb-run -a cargo test --locked --manifest-path host/Cargo.toml --bin evoparseq-host-tray form_round_trip_on_xvfb -- --ignored --test-threads=1
           cargo build --locked --manifest-path host/Cargo.toml --bin evoparseq-host
           dbus-run-session -- sh host/linux/test-keyring.sh "$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/debug/evoparseq-host"

@@ -11,13 +11,18 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
-export PULSE_RUNTIME_PATH="$work" PULSE_COOKIE="$work/cookie"
-export PULSE_SERVER="unix:$work/native"
+# The mounted CI home is owned by a different UID. PulseAudio requires
+# a per-user home. Keep Cargo's existing cache and toolchain locations.
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export HOME="$work" XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run"
+mkdir "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+export PULSE_RUNTIME_PATH="$XDG_RUNTIME_DIR" PULSE_COOKIE="$work/cookie"
 pulseaudio --daemonize=no --exit-idle-time=-1 --use-pid-file=no -n \
     --load="module-native-protocol-unix socket=$work/native" \
     --load="module-null-sink sink_name=epq_ci rate=48000 channels=2" &
 server=$!
-for i in $(seq 1 50); do
+export PULSE_SERVER="unix:$work/native"
+for _ in $(seq 1 50); do
     if pactl get-default-sink 2>/dev/null | grep -qx epq_ci; then break; fi
     sleep 0.1
 done
