@@ -2,6 +2,7 @@
 #include "desktop.hpp"
 #include <cstdio>
 #include <xcb/randr.h>
+#include <xcb/xcbext.h>
 
 namespace {
 template <class T> auto reply(T *p) { return std::unique_ptr<T, decltype(&free)>(p, free); }
@@ -23,7 +24,11 @@ struct Display {
     }
     void checked(xcb_void_cookie_t cookie) {
         auto error = reply(xcb_request_check(conn, cookie));
-        check(!error && !xcb_connection_has_error(conn), "X server rejected request");
+        if (error)
+            throw std::runtime_error("X11 error " + std::to_string(error->error_code) +
+                                     " on request " + std::to_string(error->major_code) + "." +
+                                     std::to_string(error->minor_code));
+        check(!xcb_connection_has_error(conn), "X connection lost");
     }
 };
 // Keep the read/modify/verify sequence atomic with respect to other X clients.
@@ -118,7 +123,22 @@ struct RandrLayout {
         info.height = extent.h;
         info.width_in_millimeters = (extent.w * 254 + 480) / 960;
         info.height_in_millimeters = (extent.h * 254 + 480) / 960;
-        d.checked(xcb_randr_set_monitor_checked(d.conn, d.root->root, &info));
+        // RandR 1.5 RRSetMonitor, no outputs. libxcb 1.15's generated
+        // variable-list wrapper includes an extra iovec on this request.
+        // Submit the fixed 32-byte form through XCB's public extension API.
+        struct Request {
+            xcb_randr_set_monitor_request_t header;
+            xcb_randr_monitor_info_t monitor;
+        } request{};
+        static_assert(sizeof(Request) == 32 && offsetof(Request, monitor) == 8);
+        request.header.window = d.root->root;
+        request.monitor = info;
+        const xcb_protocol_request_t op{1, &xcb_randr_id, XCB_RANDR_SET_MONITOR, 1};
+        iovec parts[3]{}; // XCB requires two preceding slots for internal use.
+        parts[2] = {&request, sizeof(request)};
+        auto sequence = xcb_send_request(d.conn, XCB_REQUEST_CHECKED, parts + 2, &op);
+        check(sequence != 0, "cannot send RandR monitor request");
+        d.checked({sequence});
         added = info;
     }
     bool owned(const xcb_randr_monitor_info_t &m) const {

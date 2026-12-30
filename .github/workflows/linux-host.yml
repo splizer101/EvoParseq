@@ -99,6 +99,15 @@ jobs:
           read -r -a cflags <<< "$flags"
           c++ -std=gnu++17 -Wall -Wextra "${cflags[@]}" host/linux/test-pipewire.cpp -o /tmp/test-pipewire
           /tmp/test-pipewire
+      - name: Exercise Wayland portal authorization, cancellation and virtual source requests
+        if: matrix.distro == 'ubuntu'
+        shell: bash
+        run: |
+          flags=$(pkg-config --cflags --libs libdrm gio-unix-2.0 libsecret-1 libpipewire-0.3)
+          read -r -a portal_flags <<< "$flags"
+          c++ -std=gnu++17 -O1 -Wall -Wextra host/linux/test-portal.cpp \
+            crates/evoparseq-core/src/linux_host/native/portal.cpp -o /tmp/test-portal "${portal_flags[@]}"
+          timeout 30s dbus-run-session -- /tmp/test-portal
       - name: Test Xorg mode switching and virtual monitor rollback on the dummy driver
         if: matrix.distro == 'ubuntu'
         shell: bash

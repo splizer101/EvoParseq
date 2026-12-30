@@ -20,15 +20,18 @@ use std::{
 
 const HELP: &str = "EvoParseq Linux host
   doctor
+  probe [profile ...]
   init <host.id>
   init-service <host.id> <encrypted.cred>
   key <host.id>
   pair <host.id> <new-settings.json> <client-epq1-key> [other-client-keys...]
   serve <settings.json> [--view-only] [--no-audio] [--diagnostics]
   receive <client-settings.json> <new-recording>
-  capture <new-file> <frames> [h264|hevc|av1|evohevc|hevc-hdr|av1-hdr] [width height fps bitrate]
+  capture <new-file> <frames> [profile] [width height fps bitrate]
   --version
 
+Profiles include h264, hevc, av1, evohevc, hevc-10, av1-10, hevc-444,
+hevc-444-10, hevc-hdr, hevc-444-hdr and av1-hdr.
 Run as the owner of your graphical desktop. Exchange public keys out of band.
 Only the permitted clients may control this desktop. Ctrl+C ends hosting.";
 
@@ -94,6 +97,47 @@ fn doctor() -> Result<()> {
     println!("Run capture to test the desktop and encoder together.");
     Ok(())
 }
+const PROFILES: &[&str] = &[
+    "h264",
+    "hevc",
+    "av1",
+    "evohevc",
+    "hevc-10",
+    "av1-10",
+    "hevc-444",
+    "hevc-444-10",
+    "hevc-hdr",
+    "hevc-444-hdr",
+    "av1-hdr",
+];
+fn probe(profiles: &[String]) -> Result<()> {
+    let defaults = PROFILES.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    let profiles = if profiles.is_empty() {
+        &defaults
+    } else {
+        profiles
+    };
+    let tests = profiles
+        .iter()
+        .map(|p| Ok((p, video(std::slice::from_ref(p))?)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut opened = false;
+    println!("Driver initialization only, 1920x1080 at 60 fps. No desktop capture.");
+    for card in gpu::enumerate()? {
+        println!("{}", card.preference.name);
+        for (profile, format) in &tests {
+            match Desktop::probe_encoder(&card, *format) {
+                Ok(()) => {
+                    println!("  {profile} initialized");
+                    opened = true;
+                }
+                Err(error) => println!("  {profile} unavailable ({error:#})"),
+            }
+        }
+    }
+    ensure!(opened, "no requested encoder profile initialized");
+    Ok(())
+}
 fn pair(id: &str, path: &str, peer: &str, others: &[String]) -> Result<()> {
     evoparseq_host::user_session::pair(Path::new(id), Path::new(path), peer, others)?;
     println!(
@@ -105,24 +149,18 @@ fn pair(id: &str, path: &str, peer: &str, others: &[String]) -> Result<()> {
 fn video(args: &[String]) -> Result<Video> {
     let mut v = Video::default();
     if let Some((codec, tail)) = args.split_first() {
-        v.codec = match codec.as_str() {
-            "h264" => VideoCodec::H264,
-            "hevc" => VideoCodec::Hevc,
-            "av1" => VideoCodec::Av1,
-            "hevc-hdr" | "av1-hdr" => {
-                v.hdr = true;
-                if codec == "av1-hdr" {
-                    VideoCodec::Av1
-                } else {
-                    VideoCodec::Hevc
-                }
-            }
-            "evohevc" => {
-                v.evohevc = true;
-                VideoCodec::Hevc
-            }
-            _ => bail!("unknown codec"),
+        ensure!(PROFILES.contains(&codec.as_str()), "unknown codec");
+        v.codec = if codec == "h264" {
+            VideoCodec::H264
+        } else if codec.starts_with("av1") {
+            VideoCodec::Av1
+        } else {
+            VideoCodec::Hevc
         };
+        v.full_chroma = codec.contains("-444");
+        v.hdr = codec.ends_with("-hdr");
+        v.ten_bit = codec.ends_with("-10");
+        v.evohevc = codec == "evohevc";
         match tail {
             [] => {}
             [w, h, fps, bps] => {
@@ -227,6 +265,7 @@ pub(super) fn run() -> Result<()> {
         ("--version", []) => println!("EvoParseq Host {}", env!("CARGO_PKG_VERSION")),
         ("--help", []) => println!("{HELP}"),
         ("doctor", []) => doctor()?,
+        ("probe", profiles) => probe(profiles)?,
         ("init", [path]) => {
             let path = Path::new(path);
             identity::create(path)?;
@@ -262,6 +301,16 @@ mod tests {
         let parse = |s: &str| video(&s.split_whitespace().map(str::to_string).collect::<Vec<_>>());
         assert_eq!(parse("").unwrap(), Video::default());
         assert!(parse("hevc 1280 720 60 4000000").is_ok());
+        for profile in PROFILES {
+            let v = parse(profile).unwrap();
+            assert_eq!(v.full_chroma, profile.contains("444"));
+            assert_eq!(
+                v.is_10bit(),
+                profile.ends_with("10") || profile.ends_with("hdr")
+            );
+            assert_eq!(v.hdr, profile.ends_with("hdr"));
+        }
+        assert!(probe(&["h264-444".into()]).is_err());
         assert!(parse("av1-hdr").unwrap().hdr);
         assert!(parse("hevc-hdr").unwrap().hdr);
         assert!(parse("h264-hdr").is_err());

@@ -256,6 +256,12 @@ unsafe extern "C" {
 }
 struct Handle(NonNull<c_void>);
 impl Handle {
+    fn allocate() -> Result<Self> {
+        // SAFETY: the constructor returns a unique owned handle or null.
+        Ok(Self(
+            NonNull::new(unsafe { epq_new() }).context("allocate capture")?,
+        ))
+    }
     fn check(&self, status: i32) -> Result<bool> {
         if status < 0 {
             // SAFETY: capture owns this error string until its next call.
@@ -296,6 +302,17 @@ pub struct Desktop {
     cursor_serial: Option<u32>,
 }
 impl Desktop {
+    /// Open and release an encoder on one exact adapter without a desktop,
+    /// pairing, a listener or a capture prompt. Import and frame submission
+    /// still need a real capture session.
+    pub fn probe_encoder(card: &gpu::Adapter, video: Video) -> Result<()> {
+        let request = LiveVideo {
+            video: video.validate()?,
+            slice_rows: 0,
+        };
+        Handle::allocate()?.configure(request, card)?;
+        Ok(())
+    }
     pub fn open(video: Video, meters: Arc<Meters>) -> Result<Self> {
         video.validate()?;
         let mut backend = environment()?;
@@ -306,8 +323,7 @@ impl Desktop {
         if backend == Backend::Remote && !meters.linux.input {
             backend = Backend::Screen;
         }
-        // SAFETY: constructor has no arguments and returns a unique handle or null.
-        let handle = Handle(NonNull::new(unsafe { epq_new() }).context("allocate capture")?);
+        let handle = Handle::allocate()?;
         let request = LiveVideo {
             video,
             slice_rows: meters.slice_rows.load(Ordering::Relaxed),
@@ -607,11 +623,24 @@ mod tests {
     }
     #[test]
     fn unavailable_encoder_returns_a_driver_error_across_the_native_boundary() {
-        // SAFETY: the constructor returns a unique owned handle or null.
-        let handle = Handle(NonNull::new(unsafe { epq_new() }).unwrap());
+        let handle = Handle::allocate().unwrap();
         let card = gpu::adapter(
             "/nonexistent-evoparseq-test/renderD128".into(),
             std::path::Path::new("/fixture/one"),
+        );
+        let error = Desktop::probe_encoder(&card, Video::default()).unwrap_err();
+        assert!(error.to_string().contains("cannot open DRM render node"));
+        assert!(
+            Desktop::probe_encoder(
+                &card,
+                Video {
+                    width: 0,
+                    ..Video::default()
+                }
+            )
+            .unwrap_err()
+            .to_string()
+                != error.to_string()
         );
         assert!(handle
             .configure(LiveVideo::default(), &card)

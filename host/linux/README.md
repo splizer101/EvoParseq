@@ -12,12 +12,19 @@ directory from a terminal in the graphical session, as the desktop user.
 
 ```sh
 ./evoparseq-host doctor
+./evoparseq-host probe h264 hevc av1
 ./test-capture.sh h264
 ```
 
 The first command reports the session environment, compiled video backends,
 AAC availability, clipboard helpers, gamepad access and accessible DRM nodes.
-It does not start a remote session. The second records 30 frames privately,
+The second opens each named encoder profile on every render node, then
+releases it. Run `./evoparseq-host probe` to try all profiles including
+10-bit, HEVC 4:4:4 and HDR. The probe only checks driver initialization at
+1080p60. It captures no pixels and never opens a network listener. A driver
+may still reject the desktop buffer or fail during encoding.
+
+The last command records 30 frames privately,
 checks the first keyframe and deletes the file. Move a window while it runs.
 On Wayland, approve the source prompt. To test additional supported codecs
 run `./test-capture.sh hevc av1`. This checks encoder output, not decoding
