@@ -50,8 +50,12 @@ desktop keyring if prompted. The window creates an identity on first use.
 Saving an empty list revokes all clients. Saving changes during a session
 restarts the listener. File logging is optional and bounded. **Start with
 desktop session** creates a login entry for this executable, so install it
-first if you plan to move the extracted directory. Update downloads open the
-fork's Actions builds. Automatic release checks are unavailable. Use one
+first if you plan to move the extracted directory. The tray uses curl at
+startup and on **Check for updates** to query the public EvoParseq release
+catalog. It accepts only a matching Linux target package from a marked
+release. Downloads open in the browser and installation is manual. In the
+absence of a published package, **Download from GitHub** opens the fork's
+Actions builds. Use one
 front end per profile. Stop any foreground or systemd host before opening
 the tray. For view-only use the restricted terminal command below.
 
@@ -194,14 +198,14 @@ hosts with the same identity at once.
 
 | Area | Linux behavior |
 | --- | --- |
-| Wayland | Uses the XDG RemoteDesktop and ScreenCast portals with PipeWire. Requires a compatible desktop portal backend and monitor DMA-BUF export. VA-API requests linear or implicit layouts. NVIDIA also negotiates per-format modifiers reported by EGL for ordinary textures. Shared memory, transformed and cropped streams are rejected. Input uses the granted portal session. |
+| Wayland | Uses the XDG RemoteDesktop and ScreenCast portals with PipeWire. Requires a compatible desktop portal backend and monitor DMA-BUF export. VA-API requests linear or implicit layouts. NVIDIA also negotiates per-format modifiers reported by EGL for ordinary textures. Shared memory, transformed and cropped streams are rejected. Input uses the granted portal session. The host requests separate cursor metadata where available, otherwise an embedded cursor or the portal’s hidden mode. |
 | Xorg | Requires DRI3 1.2 pixmap export, a 24- or 30-bit root, XTEST for control, XFixes for cursor shape, and RandR 1.5 for monitor selection. Reconnect after hotplug. Rootless Xwayland cannot capture the whole Wayland desktop. |
 | GPU | Requires access to a DRM render node and a matching hardware driver. The client can select a specific host adapter. A GPU must support importing the captured buffer as well as the selected encoder profile. |
 | VA-API | H.264 High or HEVC Main/Main10 with CBR, driver-generated headers and hardware video processing. HEVC dimensions must be multiples of eight. Intel and AMD support depends on the installed driver and firmware. |
 | AMD AV1 | Native VA-API AV1 Main requires CBR, supported 64×64 superblocks, packed sequence and picture headers and a four-byte OBU size field. The single tile must fit within 64×36 superblocks by area and 64 by width. |
 | Intel AV1 | Requires oneVPL 2.8+ headers, the dispatcher and an Intel GPU runtime supporting hardware AV1 on the selected VA display. The host writes directly to the encoder’s NV12 or P010 input through VA video processing. |
 | NVIDIA | Requires NVENC-enabled build, compatible `libnvidia-encode.so.1`, GBM, EGL DMA-BUF import and OpenGL. Supports requests for H.264, HEVC, AV1, ten-bit SDR, HEVC 4:4:4 and the experimental EvoHEVC profile subject to hardware and receiver limits. |
-| Displays | The shared protocol can group up to three outputs. Xorg uses existing physical monitors. Wayland virtual outputs require portal support and may need a separate approval per output. Encoded dimensions scale the image. The host does not change physical monitor modes. |
+| Displays | The shared protocol can group up to three outputs. Xorg can use named monitors or create one logical monitor. Wayland virtual outputs require portal support and may need a separate approval per output. By default the encoder scales the image and leaves physical modes unchanged. |
 | Audio | PulseAudio or PipeWire's Pulse server supplies the default output monitor at 48 kHz stereo. PCM works without an AAC library. The CI packages include AAC-LC. Native source builds can use the system `libvo-aacenc.so.0` or the optional pinned codec below. |
 | Input | Keyboard, absolute and relative pointer, buttons and wheel. Virtual controllers and rumble use user access to `/dev/uinput`. That access can create other input devices, so keep it limited to trusted accounts. Do not run the host as root. |
 | Clipboard | Text exchange needs GNU `timeout` and `xclip` on Xorg or `wl-copy` and `wl-paste` on a compatible Wayland compositor. The initial selection is excluded. |
@@ -212,7 +216,27 @@ On Xorg, list monitors with `xrandr --listactivemonitors`. Set
 monitor name. A virtual or grouped request needs a local assignment such as
 `EVOPARSEQ_X11_VIRTUAL_OUTPUTS=VIRTUAL1,VIRTUAL2`. Only list existing
 monitors you intend to share. The host rejects a missing name or slot instead
-of capturing the primary monitor. These variables do not create new outputs.
+of capturing the primary monitor.
+
+Two optional Xorg settings allow display changes for clients with display
+permission. Set them in the host environment before launching it.
+
+- `EVOPARSEQ_X11_VIRTUAL_OUTPUTS=auto` creates a single RandR 1.5 logical
+  monitor to the right of the physical desktop at the stream dimensions.
+  The X server must support enlarging its framebuffer. The window manager
+  must honor monitors without connectors. This extends the current session.
+  Use the private desktop above for a separate session.
+- `EVOPARSEQ_X11_MATCH_MODE=1` applies only to explicit **Physical** requests
+  on one unrotated monitor covering the full screen. It selects an advertised
+  progressive resolution and refresh, including fractional rates rounding to
+  the requested integer. An unsupported mode fails the request.
+
+On normal teardown or setup failure the host removes its own logical monitor
+and attempts to restore the old configuration. If the layout has changed
+independently, the host avoids overriding the new configuration. After a
+crash use the desktop display settings to restore your preferred mode.
+Use `xrandr --listmonitors` to identify any remaining EvoParseq monitor
+before removing that specific name with `xrandr --delmonitor NAME`.
 
 `EVOPARSEQ_CAPTURE=auto` prefers Wayland in mixed sessions. Use `x11` for
 native Xorg, `portal` to require RemoteDesktop, or `screencast` for a
@@ -265,8 +289,12 @@ sudo apt install libvo-aacenc-dev libffmpeg-nvenc-dev libvpl-dev libgtk-3-dev
 The second command supplies optional AAC support, NVENC and oneVPL headers, and GTK 3 for the tray.
 The video path does not invoke or link FFmpeg. On other distributions use
 `vo-aacenc` and NVIDIA Video Codec SDK 12+ headers in the compiler's include
-path as `nvEncodeAPI.h` or `ffnvcodec/nvEncodeAPI.h`. For Fedora and Arch,
-the package lists are in `.github/workflows/linux-host.yml`. Rebuild with a
+path as `nvEncodeAPI.h` or `ffnvcodec/nvEncodeAPI.h`. The Fedora, Arch, Alpine (musl) and Debian ARM64
+package lists are in `.github/workflows/linux-host.yml`. On Alpine use the
+native musl Rust toolchain, build-base and linux-headers. The build script
+requests dynamic linking so drivers and desktop libraries can be loaded.
+ARM64 boards still need a DRM render node and a supported encoder API.
+A board with only V4L2 video encoding cannot host through these adapters. Rebuild with a
 fresh target directory after installing optional headers.
 
 CI builds the optional VisualOn AAC-LC encoder from a pinned source archive

@@ -31,6 +31,8 @@ pub fn bundled_notes() -> &'static str {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Component {
+    #[cfg(all(target_os = "linux", feature = "host-capture"))]
+    LinuxHost,
     #[cfg(all(target_os = "linux", feature = "linux-client"))]
     Flatpak,
     Client,
@@ -39,6 +41,11 @@ pub enum Component {
 impl Component {
     pub fn asset(self, version: &Version) -> String {
         match self {
+            #[cfg(all(target_os = "linux", feature = "host-capture"))]
+            Self::LinuxHost => format!(
+                "EvoParseq-Host-v{version}-{}.tar.gz",
+                env!("EVOPARSEQ_LINUX_TARGET")
+            ),
             #[cfg(all(target_os = "linux", feature = "linux-client"))]
             Self::Flatpak => format!("EvoParseq-Linux-v{version}-x86_64.flatpak"),
             Self::Client => format!("EvoParseq-Client-v{version}-win64.zip"),
@@ -204,6 +211,8 @@ pub fn allowed_url(url: &str) -> bool {
     [
         Component::Client,
         Component::Host,
+        #[cfg(all(target_os = "linux", feature = "host-capture"))]
+        Component::LinuxHost,
         #[cfg(all(target_os = "linux", feature = "linux-client"))]
         Component::Flatpak,
     ]
@@ -317,6 +326,30 @@ mod tests {
         check_with(component, installed, |_| {
             Ok(serde_json::to_vec(&releases).unwrap())
         })
+    }
+    #[cfg(all(target_os = "linux", feature = "host-capture"))]
+    #[test]
+    fn linux_host_requires_the_correct_target_and_validated_links() {
+        let component = Component::LinuxHost;
+        let mut entry = release("v1.0.0");
+        assert_eq!(
+            run(vec![entry.clone()], INSTALLED, component).unwrap(),
+            Outcome::NotPublished
+        );
+        let name = component.asset(&Version::parse("1.0.0").unwrap());
+        let url = format!("{REPOSITORY}/releases/download/v1.0.0/{name}");
+        assert!(allowed_url(&url));
+        assert!(!allowed_url(
+            &url.replace(env!("EVOPARSEQ_LINUX_TARGET"), "other-abi")
+        ));
+        entry["assets"][0]["name"] = name.into();
+        entry["assets"][0]["browser_download_url"] = "https://example.invalid/host".into();
+        assert!(run(vec![entry.clone()], INSTALLED, component).is_err());
+        entry["assets"][0]["browser_download_url"] = url.clone().into();
+        let Outcome::Available(found) = run(vec![entry], INSTALLED, component).unwrap() else {
+            panic!()
+        };
+        assert_eq!(found.download_url, url);
     }
     #[test]
     fn public_preview_updates_both_packages_in_release_order() {

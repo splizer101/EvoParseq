@@ -125,4 +125,66 @@ inline bool dma_frame(spa_buffer &b, const spa_video_info_raw &info, Frame &out)
     }
     return true;
 }
+// Cursor metadata is independent of desktop DMA-BUF storage. A compositor
+// can send new positions without sending another bitmap or video frame.
+struct PortalCursor {
+    static constexpr int capacity =
+        sizeof(spa_meta_cursor) + sizeof(spa_meta_bitmap) + 256 * 256 * 4;
+    std::array<uint32_t, 256 * 256> pixels{};
+    Cursor value{};
+    void update(spa_buffer &buffer) {
+        auto meta = spa_buffer_find_meta(&buffer, SPA_META_Cursor);
+        if (!meta || !meta->data || meta->size < sizeof(spa_meta_cursor))
+            return;
+        const auto *data = static_cast<const uint8_t *>(meta->data);
+        spa_meta_cursor cursor{};
+        memcpy(&cursor, data, sizeof(cursor));
+        if (!cursor.id)
+            return;
+        value.x = cursor.position.x;
+        value.y = cursor.position.y;
+        auto offset = cursor.bitmap_offset;
+        if (offset < sizeof(cursor) || offset > meta->size ||
+            meta->size - offset < sizeof(spa_meta_bitmap))
+            return;
+        spa_meta_bitmap image{};
+        memcpy(&image, data + offset, sizeof(image));
+        if (!image.format)
+            return;
+        if (!image.offset) {
+            pixels[0] = 0;
+            value = {value.x, value.y, 1, 1, 0, 0, value.serial + 1, pixels.data()};
+            return;
+        }
+        auto w = image.size.width, h = image.size.height;
+        auto hot = cursor.hotspot;
+        if ((image.format != SPA_VIDEO_FORMAT_BGRA && image.format != SPA_VIDEO_FORMAT_RGBA) ||
+            !w || w > 256 || !h || h > 256 || unsigned(hot.x) >= w || unsigned(hot.y) >= h ||
+            image.offset < sizeof(image) || image.stride < int(w * 4) ||
+            uint64_t(offset) + image.offset + uint64_t(h - 1) * image.stride + w * 4 > meta->size)
+            return;
+        auto first = data + offset + image.offset;
+        for (unsigned y = 0; y < h; ++y) {
+            auto p = first + size_t(y) * image.stride;
+            for (unsigned x = 0; x < w; ++x, p += 4) {
+                unsigned b = image.format == SPA_VIDEO_FORMAT_BGRA ? 0 : 2;
+                pixels[y * w + x] =
+                    uint32_t(p[3]) << 24 | uint32_t(p[2 - b]) << 16 | uint32_t(p[1]) << 8 | p[b];
+            }
+        }
+        value = {value.x,          value.y,      w, h, unsigned(hot.x), unsigned(hot.y),
+                 value.serial + 1, pixels.data()};
+    }
+    Cursor get(spa_rectangle frame, int width, int height) const {
+        Cursor result = value;
+        if (frame.width && frame.height && width > 0 && height > 0) {
+            auto scale = [](int x, int length, uint32_t source) {
+                return int(std::clamp<int64_t>(int64_t(x) * length / source, INT32_MIN, INT32_MAX));
+            };
+            result.x = scale(value.x, width, frame.width);
+            result.y = scale(value.y, height, frame.height);
+        }
+        return result;
+    }
+};
 } // namespace

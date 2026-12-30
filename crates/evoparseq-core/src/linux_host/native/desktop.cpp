@@ -1,33 +1,10 @@
-#include "desktop.hpp"
+#include "xrandr.hpp"
 #include <libsecret/secret.h>
 #include <xcb/dri3.h>
-#include <xcb/randr.h>
 #include <xcb/xfixes.h>
 #include <xcb/xtest.h>
 
 namespace {
-template <class T> auto reply(T *p) { return std::unique_ptr<T, decltype(&free)>(p, free); }
-struct Display {
-    int screen = 0;
-    xcb_connection_t *conn = xcb_connect(nullptr, &screen);
-    xcb_screen_t *root = nullptr;
-    ~Display() {
-        if (conn)
-            xcb_disconnect(conn);
-    }
-    void open() {
-        check(conn && !xcb_connection_has_error(conn), "cannot connect to DISPLAY");
-        auto it = xcb_setup_roots_iterator(xcb_get_setup(conn));
-        while (screen-- > 0 && it.rem)
-            xcb_screen_next(&it);
-        check(it.rem, "no X screen");
-        root = it.data;
-    }
-    void checked(xcb_void_cookie_t cookie) {
-        auto error = reply(xcb_request_check(conn, cookie));
-        check(!error && !xcb_connection_has_error(conn), "X server rejected request");
-    }
-};
 struct XInput final : Display {
     OptionalLibrary test{"libxcb-xtest.so.0"};
     decltype(&xcb_test_get_version) version =
@@ -37,13 +14,14 @@ struct XInput final : Display {
     decltype(&xcb_test_fake_input) send = test.lookup<decltype(send)>("xcb_test_fake_input");
 };
 struct XSource final : Source, Display {
+    RandrLayout layout{*this};
     xcb_pixmap_t pixmap{};
     xcb_gcontext_t gc{};
     Fd planes[4];
     Frame frame;
     bool fixes = false;
     std::unique_ptr<xcb_xfixes_get_cursor_image_reply_t, decltype(&free)> image{nullptr, free};
-    XSource(unsigned slot, const char *requested) {
+    XSource(unsigned slot, const char *requested, Config cfg, bool expand, bool timing) {
         open();
         auto ver =
             reply(xcb_dri3_query_version_reply(conn, xcb_dri3_query_version(conn, 1, 2), nullptr));
@@ -54,15 +32,16 @@ struct XSource final : Source, Display {
         width = root->width_in_pixels;
         height = root->height_in_pixels;
         if (randr && randr->major_version == 1 && randr->minor_version >= 5) {
-            checked(xcb_randr_select_input_checked(conn, root->root,
-                                                   XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE |
-                                                       XCB_RANDR_NOTIFY_MASK_CRTC_CHANGE |
-                                                       XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE));
-            auto r = reply(xcb_randr_get_monitors_reply(
-                conn, xcb_randr_get_monitors(conn, root->root, true), nullptr));
-            check(r && slot < r->nMonitors, "requested X11 monitor is unavailable");
+            ServerLock lock(*this);
+            if (expand)
+                layout.add({cfg.width, cfg.height});
+            auto r = layout.monitors(true);
+            check(slot < r->nMonitors, "requested X11 monitor is unavailable");
             auto m = xcb_randr_get_monitors_monitors_iterator(r.get());
-            if (requested) {
+            if (expand) {
+                while (m.rem && !layout.owned(*m.data))
+                    xcb_randr_monitor_info_next(&m);
+            } else if (requested) {
                 while (m.rem) {
                     auto atom = reply(xcb_get_atom_name_reply(
                         conn, xcb_get_atom_name(conn, m.data->name), nullptr));
@@ -80,10 +59,21 @@ struct XSource final : Source, Display {
             top = m.data->y;
             width = m.data->width;
             height = m.data->height;
+            if (timing) {
+                layout.match(cfg, *m.data, r->nMonitors);
+                width = cfg.width;
+                height = cfg.height;
+            }
+            checked(xcb_randr_select_input_checked(
+                conn, root->root,
+                XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE | XCB_RANDR_NOTIFY_MASK_CRTC_CHANGE |
+                    XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE | XCB_RANDR_NOTIFY_MASK_RESOURCE_CHANGE));
         } else
-            check(!requested && slot == 0, "named X11 outputs require RandR 1.5");
+            check(!requested && !timing && !expand && slot == 0,
+                  "X11 output selection requires RandR 1.5");
+        auto extent = layout.size();
         check(width > 0 && height > 0 && left >= 0 && top >= 0 &&
-                  left + width <= root->width_in_pixels && top + height <= root->height_in_pixels,
+                  unsigned(left + width) <= extent.w && unsigned(top + height) <= extent.h,
               "invalid X11 output geometry");
         check(root->root_depth == 24 || root->root_depth == 30, "unsupported X11 root depth");
         fixes = bool(reply(
@@ -165,8 +155,8 @@ const SecretSchema schema = {
     nullptr,
     nullptr};
 } // namespace
-std::unique_ptr<Source> x11(unsigned slot, const char *name) {
-    return std::make_unique<XSource>(slot, name);
+std::unique_ptr<Source> x11(unsigned slot, const char *name, Config cfg, bool expand, bool timing) {
+    return std::make_unique<XSource>(slot, name, cfg, expand, timing);
 }
 extern "C" {
 bool epq_store(const char *id, const char *text) {

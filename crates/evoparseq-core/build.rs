@@ -6,6 +6,10 @@ fn main() {
     {
         return;
     }
+    println!(
+        "cargo:rustc-env=EVOPARSEQ_LINUX_TARGET={}",
+        env::var("TARGET").unwrap()
+    );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut libs = vec![
         "libsecret-1",

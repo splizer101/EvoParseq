@@ -127,8 +127,6 @@ impl Window {
                 );
             }
         }
-        // No signed Linux host release feed exists yet.
-        w.set(CHECK, "", false, false);
         Ok(w)
     }
     fn set(&self, id: u32, text: &str, enabled: bool, checked: bool) {
@@ -250,7 +248,118 @@ fn set_marker(path: &Path, yes: bool) -> Result<()> {
     }
     Ok(())
 }
+// Only public release metadata is fetched. Keep browser downloads separate and
+// validate the component, version, size and both URLs with the shared policy.
+fn check_linux_release() -> Result<updates::Outcome> {
+    use std::io::Read;
+    use std::process::Stdio;
+    updates::check_with(updates::Component::LinuxHost, updates::version(), |page| {
+        let mut child = Command::new("curl")
+            .args([
+                "--disable",
+                "--silent",
+                "--fail",
+                "--proto",
+                "=https",
+                "--connect-timeout",
+                "4",
+                "--max-time",
+                "12",
+                "--max-filesize",
+                &updates::MAX_METADATA.to_string(),
+                "--user-agent",
+                "EvoParseq",
+                "--header",
+                "Accept: application/vnd.github+json",
+                "--write-out",
+                "%{http_code}",
+            ])
+            .arg(format!(
+                "https://api.github.com/repos/EvoParseq/EvoParseq/releases?per_page={}&page={page}",
+                updates::PAGE_SIZE
+            ))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut response = Vec::new();
+        let result = child
+            .stdout
+            .take()
+            .expect("piped output")
+            .take(updates::MAX_METADATA as u64 + 4)
+            .read_to_end(&mut response);
+        let status = child.wait()?;
+        result?;
+        ensure!(
+            status.success()
+                && response.len() <= updates::MAX_METADATA + 3
+                && response.ends_with(b"200"),
+            "GitHub release query failed"
+        );
+        response.truncate(response.len() - 3);
+        Ok(response)
+    })
+}
+#[derive(Default)]
+struct Releases {
+    state: updates::State,
+    job: Option<thread::JoinHandle<Result<updates::Outcome>>>,
+}
+impl Releases {
+    fn start(&mut self, window: &Window, startup: bool) {
+        if self.state.begin(startup) {
+            match thread::Builder::new()
+                .name("release-check".into())
+                .spawn(check_linux_release)
+            {
+                Ok(job) => self.job = Some(job),
+                Err(error) => self.state.finish(Err(error.into())),
+            }
+            self.show(window);
+        }
+    }
+    fn poll(&mut self, window: &Window) {
+        if self.job.as_ref().is_some_and(|task| task.is_finished()) {
+            let job = self.job.take().expect("completed update job");
+            self.state.finish(
+                job.join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("update job stopped"))),
+            );
+            self.show(window);
+        }
+    }
+    fn show(&self, window: &Window) {
+        let version = updates::version();
+        window.set(
+            20,
+            &format!(
+                "Host service {version} · Tray {version}\n{}",
+                self.state.summary()
+            ),
+            true,
+            false,
+        );
+        window.set(
+            CHECK,
+            "",
+            self.state.phase != updates::Phase::Checking,
+            false,
+        );
+    }
+    fn link(&self, action: u32) -> &str {
+        match (&self.state.release, action) {
+            (Some(r), DOWNLOAD) => &r.download_url,
+            (Some(r), NOTES) => &r.release_url,
+            (None, NOTES) => updates::notes_url(),
+            _ => BUILDS,
+        }
+    }
+}
 fn open_url(url: &str) -> Result<()> {
+    ensure!(
+        matches!(url, GUIDE | BUILDS) || updates::allowed_url(url),
+        "untrusted release link"
+    );
     Command::new("xdg-open")
         .arg(url)
         .spawn()
@@ -341,7 +450,10 @@ fn manage(w: &Window) -> Result<()> {
         epq_show(w.0.as_ptr());
     }
     let mut last = None;
+    let mut releases = Releases::default();
+    releases.start(w, true);
     loop {
+        releases.poll(w);
         let status = running
             .as_ref()
             .map(|r| r.status.snapshot())
@@ -417,8 +529,8 @@ fn manage(w: &Window) -> Result<()> {
                 }
                 STARTUP => set_startup(&entry, w.checked(STARTUP))?,
                 HELP => open_url(GUIDE)?,
-                DOWNLOAD => open_url(BUILDS)?,
-                NOTES => open_url(updates::notes_url())?,
+                CHECK => releases.start(w, false),
+                DOWNLOAD | NOTES => open_url(releases.link(id_event))?,
                 _ => {}
             }
             Ok(())
@@ -441,6 +553,13 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unavailable_release_uses_builds_and_rejects_untrusted_links() {
+        let releases = Releases::default();
+        assert_eq!(releases.link(DOWNLOAD), BUILDS);
+        assert_eq!(releases.link(NOTES), updates::notes_url());
+        assert!(open_url("https://example.invalid/install").is_err());
+    }
     #[test]
     #[ignore = "requires an isolated GTK display"]
     fn form_round_trip_on_xvfb() {

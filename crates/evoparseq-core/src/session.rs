@@ -492,6 +492,7 @@ fn capture_one(
         linux: crate::linux_host::Output::new(
             _slot,
             permissions.input && cfg!(feature = "devices"),
+            permissions.display && cfg!(feature = "devices"),
         ),
         slice_rows: stream.slice_rows.into(),
         encoder: stream.encoder,

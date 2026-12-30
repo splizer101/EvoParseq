@@ -4,6 +4,7 @@
 struct Capture {
     std::unique_ptr<Source> source;
     std::unique_ptr<Encoder> encoder;
+    Config cfg{};
     Bytes bytes;
     std::string error;
     template <class F> int run(F f) noexcept {
@@ -28,11 +29,11 @@ Capture *epq_new() noexcept { return new (std::nothrow) Capture; }
 void epq_free(Capture *c) { delete c; }
 const char *epq_error(Capture *c) { return c->error.c_str(); }
 int epq_source(Capture *c, unsigned backend, unsigned slot, unsigned fps, unsigned mode,
-               const uint8_t *cancel, const char *name) {
+               const uint8_t *cancel, const char *name, bool expand, bool timing) {
     return c->run([&] {
         c->source.reset();
         auto source = backend ? portal(fps, slot, backend == 1, mode == 2, cancel, *c->encoder)
-                              : x11(slot, name);
+                              : x11(slot, name, c->cfg, expand, timing);
         c->source = std::move(source);
         return 0;
     });
@@ -42,6 +43,7 @@ int epq_config(Capture *c, const Config *cfg, const char *path) {
         // Commit only after creation succeeds. The current stream survives rejection.
         c->encoder = cfg->vendor == 0x10de ? nv_encoder(*cfg, path) : va_encoder(*cfg, path);
         c->encoder->require_pq = cfg->hdr;
+        c->cfg = *cfg;
         return 0;
     });
 }
@@ -51,8 +53,10 @@ int epq_poll(Capture *c, Result *out, bool force, uint32_t rate) {
         Frame frame;
         auto &s = *c->source;
         auto start = steady_clock::now();
-        if (!s.acquire(frame, 15, force))
+        if (!s.acquire(frame, 15, force)) {
+            out->cursor = s.cursor();
             return 0;
+        }
         struct Release {
             Source &s;
             ~Release() { s.release(); }

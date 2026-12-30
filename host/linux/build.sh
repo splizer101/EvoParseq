@@ -4,6 +4,11 @@ set -eu
 cd "$(dirname "$0")/../.."
 target=$(rustc -vV | awk '/^host:/ {print $2}')
 case "$target" in
+    *-linux-musl*)
+        # Upstream Rust defaults to a static C runtime on musl. Driver dispatch
+        # and the native desktop libraries need dynamic linking.
+        export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static"
+        ;;
     *-linux-*) ;;
     *) echo "A native Linux Rust toolchain is required." >&2; exit 1 ;;
 esac

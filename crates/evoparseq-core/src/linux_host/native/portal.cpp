@@ -74,6 +74,8 @@ struct Portal final : Source {
     pw_buffer *pending = nullptr, *current = nullptr, *retained = nullptr;
     bool failed = false, started = false;
     uint32_t granted = 0;
+    std::unique_ptr<PortalCursor> pointer;
+    Cursor cursor() override { return pointer ? pointer->get(info.size, width, height) : Cursor{}; }
     unsigned closed_id = 0;
     ~Portal() {
         if (closed_id)
@@ -148,8 +150,10 @@ struct Portal final : Source {
         auto sources = property(screen, "AvailableSourceTypes", 1);
         check(sources & (virt ? 4 : 1), "requested monitor type is unavailable on this portal");
         auto cursors = property(screen, "AvailableCursorModes", 1);
-        embedded = (cursors & 2) != 0;
-        check(embedded || (cursors & 1), "no compatible cursor mode");
+        if (cursors & 4)
+            pointer = std::make_unique<PortalCursor>();
+        embedded = !pointer && (cursors & 2);
+        check(pointer || embedded || (cursors & 1), "no compatible cursor mode");
         std::string key;
         if (const char *name = g_getenv("EVOPARSEQ_RESTORE_PROFILE"); name && *name) {
             check(strlen(name) <= 64 && g_utf8_validate(name, -1, nullptr),
@@ -195,8 +199,8 @@ struct Portal final : Source {
         reset();
         option("types", g_variant_new_uint32(virt ? 4 : 1));
         option("multiple", g_variant_new_boolean(false));
-        if (embedded)
-            option("cursor_mode", g_variant_new_uint32(2));
+        if (pointer || embedded)
+            option("cursor_mode", g_variant_new_uint32(pointer ? 4 : 2));
         if (!input)
             persist();
         request(screen, "SelectSources", g_variant_new("(oa{sv})", handle, &opts));
@@ -272,6 +276,8 @@ struct Portal final : Source {
         events.process = [](void *p) {
             auto &s = *static_cast<Portal *>(p);
             while (auto b = pw_stream_dequeue_buffer(s.stream)) {
+                if (s.pointer)
+                    s.pointer->update(*b->buffer);
                 if (s.pending)
                     pw_stream_queue_buffer(s.stream, s.pending);
                 s.pending = b;
@@ -298,11 +304,17 @@ struct Portal final : Source {
             return;
         alignas(8) uint8_t storage[512];
         spa_pod_builder b = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
-        const spa_pod *params[] = {static_cast<spa_pod *>(spa_pod_builder_add_object(
+        const spa_pod *params[2] = {static_cast<spa_pod *>(spa_pod_builder_add_object(
             &b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers,
             SPA_POD_CHOICE_RANGE_Int(3, 2, 8), SPA_PARAM_BUFFERS_dataType,
             SPA_POD_CHOICE_FLAGS_Int(1 << SPA_DATA_DmaBuf)))};
-        if (pw_stream_update_params(stream, params, 1) < 0)
+        if (pointer)
+            params[1] = static_cast<spa_pod *>(spa_pod_builder_add_object(
+                &b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type,
+                SPA_POD_Id(SPA_META_Cursor), SPA_PARAM_META_size,
+                SPA_POD_Int(PortalCursor::capacity)));
+        if (!params[0] || (pointer && !params[1]) ||
+            pw_stream_update_params(stream, params, pointer ? 2 : 1) < 0)
             failed = true;
     }
     void recycle(pw_buffer *&buffer) {

@@ -77,6 +77,6 @@ struct Encoder {
     virtual ~Encoder() = default;
 };
 std::unique_ptr<Source> portal(unsigned, unsigned, bool, bool, const uint8_t *, const Encoder &);
-std::unique_ptr<Source> x11(unsigned, const char *);
+std::unique_ptr<Source> x11(unsigned, const char *, Config, bool, bool);
 std::unique_ptr<Encoder> va_encoder(const Config &, const char *);
 std::unique_ptr<Encoder> nv_encoder(const Config &, const char *);

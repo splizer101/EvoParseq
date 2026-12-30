@@ -75,16 +75,18 @@ pub(super) enum Target {
 pub(crate) struct Output {
     slot: usize,
     input: bool,
+    display: bool,
     gated: bool,
     pub stop: AtomicBool,
     target: Mutex<Option<Target>>,
     pointer: Mutex<Option<Pointer>>,
 }
 impl Output {
-    pub fn new(slot: usize, input: bool) -> Self {
+    pub fn new(slot: usize, input: bool, display: bool) -> Self {
         Self {
             slot,
             input,
+            display,
             gated: true,
             ..Default::default()
         }
@@ -138,6 +140,10 @@ fn monitor(choice: Option<&str>, slot: usize, virtual_output: bool) -> Result<Op
             "invalid or duplicate X11 monitor"
         );
     }
+    ensure!(
+        !virtual_output || !names.contains(&"auto") || names.len() == 1,
+        "an automatic Xorg monitor must be the only virtual assignment"
+    );
     let name = names
         .get(slot)
         .context("no X11 monitor assigned to this display slot")?;
@@ -243,6 +249,8 @@ unsafe extern "C" {
         mode: u32,
         stop: *const AtomicBool,
         monitor: *const c_char,
+        expand: bool,
+        timing: bool,
     ) -> i32;
     fn epq_poll(p: *mut c_void, out: *mut Picture, force: bool, rate: u32) -> i32;
 }
@@ -283,6 +291,8 @@ pub struct Desktop {
     stamp: Option<u64>,
     next: Instant,
     mode: u8,
+    match_size: bool,
+    reopen: bool,
     cursor_serial: Option<u32>,
 }
 impl Desktop {
@@ -334,6 +344,8 @@ impl Desktop {
             stamp: None,
             next: Instant::now(),
             mode: 0,
+            match_size: false,
+            reopen: false,
             cursor_serial: None,
         };
         this.switch(this.meters.desired.load(Ordering::Acquire))?;
@@ -362,6 +374,12 @@ impl Desktop {
         } else {
             None
         };
+        let expand = mode == 2 && name.as_ref().is_some_and(|n| n.as_bytes() == b"auto");
+        ensure!(!expand || m.linux.display, "display changes are disabled");
+        let timing = self.backend == Backend::X11
+            && m.linux.display
+            && mode == 3
+            && std::env::var("EVOPARSEQ_X11_MATCH_MODE").as_deref() == Ok("1");
         // SAFETY: both the monitor name and cancellation flag remain valid during setup.
         self.handle.check(unsafe {
             epq_source(
@@ -372,10 +390,14 @@ impl Desktop {
                 u32::from(mode),
                 &m.linux.stop,
                 name.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                expand,
+                timing,
             )
         })?;
         self.started = Instant::now();
         self.mode = mode;
+        self.match_size = expand || timing;
+        self.reopen = false;
         self.next = Instant::now();
         self.stamp = None;
         self.force.set(true);
@@ -457,6 +479,9 @@ impl Source for Desktop {
         }
         let rows = self.handle.configure(v, &self.card)?;
         self.meters.slice_rows.store(rows, Ordering::Release);
+        self.reopen |= self.match_size
+            && (self.video.width, self.video.height, self.video.fps)
+                != (v.video.width, v.video.height, v.video.fps);
         self.video = v.video;
         self.rate = self.video.bitrate;
         self.force.set(true);
@@ -465,7 +490,7 @@ impl Source for Desktop {
     }
     fn poll(&mut self) -> Result<Option<Vec<u8>>> {
         let mode = self.meters.desired.load(Ordering::Acquire);
-        if self.mode != mode {
+        if self.mode != mode || self.reopen {
             self.switch(mode)?;
             return Ok(None);
         }
@@ -488,7 +513,9 @@ impl Source for Desktop {
                 self.rate,
             )
         })? {
-            if self.stamp.is_none() {
+            if self.stamp.is_some() {
+                self.pointer(&frame.cursor);
+            } else {
                 self.meters.capture_progress.timeout();
                 ensure!(
                     self.started.elapsed() < Duration::from_secs(12),
@@ -561,6 +588,9 @@ mod tests {
             assert!(monitor(Some(bad), 0, true).is_err());
         }
         assert!(monitor(Some("a,b"), 0, false).is_err());
+        assert!(monitor(Some("auto"), 0, true).is_ok());
+        assert!(monitor(Some("auto"), 1, true).is_err());
+        assert!(monitor(Some("auto,b"), 0, true).is_err());
         assert_eq!(
             monitor(Some("a, b"), 1, true).unwrap().unwrap().as_bytes(),
             b"b"
@@ -568,7 +598,7 @@ mod tests {
     }
     #[test]
     fn no_device_access_before_consent_or_after_shutdown() {
-        let output = Output::new(1, true);
+        let output = Output::new(1, true, false);
         assert!(!output.ready());
         *output.target.lock().unwrap() = Some(Target::X11);
         assert!(output.ready());
