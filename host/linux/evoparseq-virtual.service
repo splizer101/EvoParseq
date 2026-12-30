@@ -1,0 +1,17 @@
+[Unit]
+Description=EvoParseq private desktop
+ConditionPathExists=%h/.config/evoparseq-host/virtual.json
+ConditionFileIsExecutable=%h/.config/evoparseq-host/desktop-session
+
+[Service]
+Type=simple
+UMask=0077
+NoNewPrivileges=true
+Environment=EVOPARSEQ_SERVICE_IDENTITY=1
+LoadCredentialEncrypted=evoparseq-identity:%h/.config/evoparseq-host/virtual.cred
+ExecStart=%h/.local/bin/evoparseq-virtual-desktop
+KillMode=mixed
+TimeoutStopSec=20s
+
+[Install]
+WantedBy=default.target

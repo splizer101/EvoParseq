@@ -1,4 +1,4 @@
-#include "desktop.hpp"
+#include "av1.hpp"
 #include "vpl.hpp"
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -28,6 +28,15 @@ struct Buffers {
     template <class T> void add(VABufferType type, T &value) {
         ids.push_back(VA_INVALID_ID);
         ok(vaCreateBuffer(display, context, type, sizeof(T), 1, &value, &ids.back()));
+    }
+    void packed(unsigned type, Av1Obu &obu) {
+        VAEncPackedHeaderParameterBuffer header{};
+        header.type = type;
+        header.bit_length = obu.data.size() * 8;
+        add(VAEncPackedHeaderParameterBufferType, header);
+        ids.push_back(VA_INVALID_ID);
+        ok(vaCreateBuffer(display, context, VAEncPackedHeaderDataBufferType, obu.data.size(), 1,
+                          obu.data.data(), &ids.back()));
     }
     template <class T> void misc(VAEncMiscParameterType kind, T data) {
         struct Parameter {
@@ -121,6 +130,7 @@ void import_frame(const Frame &src, Surface &out) {
 struct Va final : Encoder {
     Fd fd;
     std::unique_ptr<Vpl> av1;
+    VaAv1 amd;
     VADisplay display = nullptr;
     VAConfigID config = VA_INVALID_ID, vpp_config = VA_INVALID_ID;
     VAContextID encoder = VA_INVALID_ID, vpp = VA_INVALID_ID;
@@ -149,7 +159,8 @@ struct Va final : Encoder {
     }
     void open(Config c, const char *path) {
         cfg = c;
-        check(c.codec == 1 || c.codec == 2 || (c.vendor == 0x8086 && c.codec == 3),
+        check(c.codec == 1 || c.codec == 2 ||
+                  ((c.vendor == 0x8086 || c.vendor == 0x1002) && c.codec == 3),
               "unsupported VA codec");
         check(c.codec != 2 || ((c.width | c.height) & 7) == 0,
               "HEVC driver path requires eight-pixel alignment");
@@ -160,16 +171,17 @@ struct Va final : Encoder {
         check(d, "no VA display");
         ok(vaInitialize(d, &major, &minor));
         display = d;
-        if (c.codec == 3) {
+        if (c.codec == 3 && c.vendor == 0x8086) {
             av1 = std::make_unique<Vpl>();
             av1->open(c, display);
             ok(vaCreateConfig(d, VAProfileNone, VAEntrypointVideoProc, nullptr, 0, &vpp_config));
             ok(vaCreateContext(d, vpp_config, c.width, c.height, VA_PROGRESSIVE, nullptr, 0, &vpp));
             return;
         }
-        auto profile = c.codec == 1 ? VAProfileH264High
-                       : c.ten      ? VAProfileHEVCMain10
-                                    : VAProfileHEVCMain;
+        auto profile = c.codec == 1   ? VAProfileH264High
+                       : c.codec == 3 ? VAProfileAV1Profile0
+                       : c.ten        ? VAProfileHEVCMain10
+                                      : VAProfileHEVCMain;
         unsigned rt = c.ten ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
         for (auto entry : {VAEntrypointEncSlice, VAEntrypointEncSliceLP}) {
             VAConfigAttrib caps[] = {{VAConfigAttribRTFormat, 0},
@@ -184,12 +196,24 @@ struct Va final : Encoder {
             if (c.rows && caps[4].value != VA_ATTRIB_NOT_SUPPORTED &&
                 caps[4].value < (c.height + 16 * c.rows - 1) / (16 * c.rows))
                 continue;
-            // Request driver-generated headers. A driver requiring application
-            // packed headers must reject this configuration.
+            // H.264 and HEVC need driver headers. For AV1 we supply the
+            // uncompressed headers and the driver's rate control offsets.
+            unsigned packed = VA_ENC_PACKED_HEADER_NONE;
+            if (c.codec == 3) {
+                packed = VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE;
+                VAConfigAttrib av[] = {{VAConfigAttribEncAV1, 0},
+                                       {VAConfigAttribEncAV1Ext1, 0},
+                                       {VAConfigAttribEncAV1Ext2, 0}};
+                if (caps[2].value == VA_ATTRIB_NOT_SUPPORTED ||
+                    (caps[2].value & packed) != packed ||
+                    vaGetConfigAttributes(d, profile, entry, av, 3) != VA_STATUS_SUCCESS ||
+                    !amd.select(c, av[0].value, av[1].value, av[2].value))
+                    continue;
+            }
             caps[0].value = rt;
             caps[1].value = VA_RC_CBR;
             int n = caps[2].value == VA_ATTRIB_NOT_SUPPORTED ? 2 : 3;
-            caps[2].value = VA_ENC_PACKED_HEADER_NONE;
+            caps[2].value = packed;
             if (vaCreateConfig(d, profile, entry, caps, n, &config) == VA_STATUS_SUCCESS) {
                 if (c.codec == 2 && caps[3].value != VA_ATTRIB_NOT_SUPPORTED) {
                     VAConfigAttribValEncHEVCBlockSizes sizes{};
@@ -206,6 +230,20 @@ struct Va final : Encoder {
         ok(vaCreateContext(d, vpp_config, c.width, c.height, VA_PROGRESSIVE, surfaces, 1, &vpp));
         ok(vaCreateContext(d, config, c.width, c.height, VA_PROGRESSIVE, surfaces, 3, &encoder));
         ok(vaCreateBuffer(d, encoder, VAEncCodedBufferType, 4194304, 1, nullptr, &coded));
+    }
+    void av1_picture(Buffers &b, unsigned rate) {
+        if (!frame) {
+            VAEncSequenceParameterBufferAV1 seq{};
+            auto header = amd.sequence(cfg, rate, seq);
+            b.add(VAEncSequenceParameterBufferType, seq);
+            b.packed(VAEncPackedHeaderAV1_SPS, header);
+        }
+        VAEncPictureParameterBufferAV1 picture{};
+        auto header = amd.picture(cfg, frame, surfaces, coded, picture);
+        b.add(VAEncPictureParameterBufferType, picture);
+        b.packed(VAEncPackedHeaderAV1_PPS, header);
+        VAEncTileGroupBufferAV1 group{};
+        b.add(VAEncSliceParameterBufferType, group);
     }
     void avc(Buffers &b, unsigned rate) {
         auto w = (cfg.width + 15) / 16, h = (cfg.height + 15) / 16;
@@ -352,6 +390,16 @@ struct Va final : Encoder {
         params.surface_color_standard = VAProcColorStandardNone;
         params.input_color_properties.color_range = VA_SOURCE_RANGE_FULL;
         params.output_color_properties.color_range = VA_SOURCE_RANGE_REDUCED;
+        if (cfg.hdr) {
+            params.surface_color_standard = params.output_color_standard =
+                VAProcColorStandardExplicit;
+            auto &in = params.input_color_properties;
+            auto &out = params.output_color_properties;
+            in.colour_primaries = out.colour_primaries = 9;
+            in.transfer_characteristics = out.transfer_characteristics = 16;
+            in.matrix_coefficients = 0;
+            out.matrix_coefficients = 9;
+        }
         VARectangle visible{0, 0, uint16_t(cfg.width), uint16_t(cfg.height)};
         params.output_region = &visible;
         auto write = [&](VASurfaceID output) {
@@ -373,7 +421,7 @@ struct Va final : Encoder {
             rc.bits_per_second = rate;
             rc.target_percentage = 100;
             rc.window_size = std::max(1u, 1000 / cfg.fps);
-            rc.initial_qp = 26;
+            rc.initial_qp = cfg.codec == 3 ? 100 : 26;
             rc.min_qp = 1;
             b.misc(VAEncMiscParameterTypeRateControl, rc);
             VAEncMiscParameterFrameRate timing{};
@@ -383,6 +431,8 @@ struct Va final : Encoder {
         }
         if (cfg.codec == 1)
             avc(b, rate);
+        else if (cfg.codec == 3)
+            av1_picture(b, rate);
         else
             hevc(b, rate);
         b.submit(surfaces[0]);

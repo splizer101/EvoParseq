@@ -56,6 +56,32 @@ int main() {
             return true;
         }
     };
+    Importer importer;
+    importer.require_pq = true;
+    DmaFormats hdr(importer, 60);
+    assert(hdr.count == 4 && formats.count == 8);
+    for (unsigned i = 0; i < hdr.count; i++) {
+        auto param = hdr.params[i];
+        auto transfer = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_transferFunction);
+        assert(transfer && (transfer->flags & SPA_POD_PROP_FLAG_MANDATORY));
+        spa_video_info_raw color{};
+        assert(spa_format_video_raw_parse(param, &color) >= 0);
+        assert(ten_bit(color.format) && static_cast<unsigned>(color.transfer_function) == 14);
+        color.size = info.size;
+        assert(dma_frame(buffer, color, frame) && frame.hdr);
+    }
+    info.transfer_function = static_cast<spa_video_transfer_function>(pq);
+    assert(rejected());
+    info.color_primaries = SPA_VIDEO_COLOR_PRIMARIES_BT2020;
+    info.color_matrix = SPA_VIDEO_COLOR_MATRIX_RGB;
+    info.color_range = SPA_VIDEO_COLOR_RANGE_0_255;
+    assert(dma_frame(buffer, info, frame) && frame.hdr);
+    info.format = SPA_VIDEO_FORMAT_BGRA;
+    assert(rejected());
+    info.transfer_function = static_cast<spa_video_transfer_function>(hlg);
+    assert(rejected());
+    info.transfer_function = SPA_VIDEO_TRANSFER_BT709;
+    assert(dma_frame(buffer, info, frame) && !frame.hdr);
     data.type = SPA_DATA_MemFd;
     assert(rejected());
     data.type = SPA_DATA_DmaBuf;

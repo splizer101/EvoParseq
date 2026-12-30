@@ -4,8 +4,8 @@ set -eu
 umask 077
 cd "$(dirname "$0")"
 case "${1:-}" in
-    ""|--systemd|--autostart) ;;
-    *) echo "Usage: ./install.sh [--systemd|--autostart]" >&2; exit 1 ;;
+    ""|--systemd|--autostart|--virtual) ;;
+    *) echo "Usage: ./install.sh [--systemd|--autostart|--virtual]" >&2; exit 1 ;;
 esac
 test "$#" -le 1
 if [ "$(id -u)" = 0 ]; then
@@ -23,6 +23,8 @@ mkdir -p "$bin" "$settings"
 tmp=$(mktemp -d "$bin/.epq.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 install -m 755 evoparseq-host "$tmp/evoparseq-host"
+install -m 755 evoparseq-virtual-desktop "$tmp/evoparseq-virtual-desktop"
+mv -f "$tmp/evoparseq-virtual-desktop" "$bin/"
 if [ -x evoparseq-host-tray ]; then
     install -m 755 evoparseq-host-tray "$tmp/evoparseq-host-tray"
     mv -f "$tmp/evoparseq-host-tray" "$bin/"
@@ -48,6 +50,11 @@ if [ -f libtailcat.so ]; then
 fi
 mv -f "$tmp/evoparseq-host" "$bin/"
 case "${1:-}" in
+    --virtual)
+        install -Dm644 evoparseq-virtual.service "$config/systemd/user/evoparseq-virtual.service"
+        systemctl --user daemon-reload
+        echo "Installed virtual user unit. Pair the separate host before enabling it."
+        ;;
     --systemd)
         if [ -e "$entry" ]; then
             echo "Disable the XDG autostart entry first." >&2

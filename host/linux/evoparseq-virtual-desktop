@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Supervise a separate, rootful Xwayland desktop under headless Weston."""
+import argparse
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import signal
+import stat
+import struct
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+
+def stop(child):
+    # Include the desktop's clients, even if their session leader just exited.
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+        child.wait(timeout=3)
+    except (ProcessLookupError, sp.TimeoutExpired):
+        pass
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.wait()
+
+
+def spawn(stack, command, env, **kwargs):
+    child = sp.Popen(command, env=env, start_new_session=True, **kwargs)
+    stack.callback(stop, child)
+    return child
+
+
+def wait_for(child, path):
+    deadline = time.monotonic() + 12
+    while not path.is_socket():
+        if child.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError(f"{child.args[0]} did not start")
+        time.sleep(0.05)
+
+
+def authority(path):
+    # FamilyWild with a wildcard display number is necessary with -displayfd.
+    # This cookie and the containing file belong to this one server.
+    with path.open("xb") as file:
+        file.write(struct.pack(">H", 65535))
+        for field in (b"", b"", b"MIT-MAGIC-COOKIE-1", secrets.token_bytes(16)):
+            file.write(struct.pack(">H", len(field)) + field)
+
+
+def output(command, env):
+    return sp.check_output(command, env=env, text=True, timeout=10)
+
+
+def options(command, env):
+    return sp.run(command, env=env, text=True, stdout=sp.PIPE,
+                  stderr=sp.STDOUT, timeout=10, check=False).stdout
+
+
+def private_env(directory):
+    env = os.environ.copy()
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY",
+                "CREDENTIALS_DIRECTORY", "EVOPARSEQ_SERVICE_IDENTITY",
+                "EVOPARSEQ_X11_MONITOR", "EVOPARSEQ_X11_VIRTUAL_OUTPUTS",
+                "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE",
+                "SESSION_MANAGER", "XDG_CURRENT_DESKTOP", "XDG_SESSION_ID",
+                "PULSE_SINK", "PULSE_SOURCE", "PULSE_RUNTIME_PATH"):
+        env.pop(key, None)
+    env.update(XDG_RUNTIME_DIR=str(directory), XDG_SESSION_TYPE="x11",
+               EVOPARSEQ_CAPTURE="x11", XAUTHORITY=str(directory / "Xauthority"),
+               PULSE_SERVER=f"unix:{directory}/audio", PULSE_COOKIE=str(directory / "cookie"))
+    return env
+
+
+def display(stack, env, directory, size, fixture):
+    width, height = size.split("x")
+    renderer = "pixman" if fixture else "gl"
+    help_text = options(["weston", "--help"], env)
+    render = f"--renderer={renderer}" if "--renderer=" in help_text else f"--use-{renderer}"
+    server = spawn(stack, [
+        "weston", "--no-config", "--backend=headless-backend.so", "--idle-time=0",
+        render, "--socket=wayland-epq", f"--width={width}", f"--height={height}",
+    ], env)
+    wait_for(server, directory / "wayland-epq")
+    authority(Path(env["XAUTHORITY"]))
+    command = ["Xwayland", "-nolisten", "tcp", "-noreset", "-auth", env["XAUTHORITY"]]
+    if "-geometry " in options(["Xwayland", "-help"], env):
+        command.extend(["-geometry", size])
+    if fixture:
+        command.append("-shm")
+    read_fd, write_fd = os.pipe()
+    try:
+        try:
+            xserver = spawn(stack, [*command, "-displayfd", str(write_fd)],
+                            dict(env, WAYLAND_DISPLAY="wayland-epq"), pass_fds=(write_fd,))
+        finally:
+            os.close(write_fd)
+        if not select.select([read_fd], [], [], 15)[0]:
+            raise RuntimeError("Xwayland startup timed out")
+        number = os.read(read_fd, 32).strip()
+        if not number.isdigit():
+            raise RuntimeError("Xwayland did not assign a display")
+    finally:
+        os.close(read_fd)
+    env["DISPLAY"] = ":" + number.decode("ascii")
+    extensions = output(["xdpyinfo", "-queryExtensions"], env)
+    for name in ["XTEST", "XFIXES", "RANDR"] + ([] if fixture else ["DRI3"]):
+        if name not in extensions:
+            raise RuntimeError(f"Xwayland does not support {name}")
+    monitors = output(["xrandr", "--listactivemonitors"], env).splitlines()[1:]
+    if len(monitors) != 1:
+        raise RuntimeError("expected exactly one virtual monitor")
+    monitor = monitors[0].split()[1].lstrip("+*")
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", monitor):
+        raise RuntimeError("invalid RandR monitor name")
+    env.update(EVOPARSEQ_X11_MONITOR=monitor, EVOPARSEQ_X11_VIRTUAL_OUTPUTS=monitor)
+    return [server, xserver]
+
+
+def audio(stack, env, directory):
+    server = spawn(stack, [
+        "pulseaudio", "--daemonize=no", "--exit-idle-time=-1", "--use-pid-file=no", "-n",
+        "--load=module-native-protocol-unix",
+        "--load=module-null-sink sink_name=evoparseq rate=48000 channels=2",
+    ], dict(env, PULSE_RUNTIME_PATH=str(directory)))
+    wait_for(server, directory / "native")
+    env.update(PULSE_SERVER=f"unix:{directory}/native", PULSE_SINK="evoparseq")
+    return server
+
+
+def run(args, directory):
+    env = private_env(directory)
+    with ExitStack() as stack:
+        children = display(stack, env, directory, args.size, args.test)
+        if not args.no_audio:
+            children.append(audio(stack, env, directory))
+        if args.test:
+            if not args.no_audio and output(["pactl", "get-default-sink"], env).strip() != "evoparseq":
+                raise RuntimeError("unexpected audio device")
+            if sp.run(["xdpyinfo"], env=dict(env, XAUTHORITY="/dev/null"),
+                      stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=5, check=False).returncode == 0:
+                raise RuntimeError("Xwayland accepted a connection without the cookie")
+            print("Private display and authorization checks passed")
+            return
+        # The host alone may use the user's service credentials or original keyring bus.
+        host_env = env.copy()
+        for name in ("EVOPARSEQ_SERVICE_IDENTITY", "CREDENTIALS_DIRECTORY", "DBUS_SESSION_BUS_ADDRESS"):
+            if name in os.environ:
+                host_env[name] = os.environ[name]
+        host = Path(__file__).resolve().with_name("evoparseq-host")
+        command = [host, "serve", args.settings]
+        if args.no_audio:
+            command.append("--no-audio")
+        if args.view_only:
+            command.append("--view-only")
+        children.append(spawn(stack, ["dbus-run-session", "--", args.session], env))
+        children.append(spawn(stack, command, host_env))
+        while True:
+            for proc in children:
+                status = proc.poll()
+                if status is not None:
+                    if status:
+                        raise RuntimeError(f"{proc.args[0]} exited with status {status}")
+                    return
+            time.sleep(0.25)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    config = Path.home() / ".config/evoparseq-host"
+    parser.add_argument("--size", default="1920x1080")
+    parser.add_argument("--settings", type=Path, default=config / "virtual.json")
+    parser.add_argument("--session", type=Path, default=config / "desktop-session")
+    parser.add_argument("--no-audio", action="store_true")
+    parser.add_argument("--view-only", action="store_true")
+    parser.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[0-9]{3,4}x[0-9]{3,4}", args.size) or any(
+            not 320 <= int(n) <= 8192 or int(n) % 2 for n in args.size.split("x")):
+        parser.error("choose even dimensions between 320 and 8192")
+    if args.test:
+        if os.environ.get("GITHUB_ACTIONS") != "true":
+            parser.error("the display fixture requires an isolated CI worker")
+    elif os.geteuid() == 0 or not args.session.is_absolute() or not (
+            args.session.is_file() and os.access(args.session, os.X_OK) and args.settings.is_file()):
+        parser.error("use a non-root account, paired settings and an absolute session executable")
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+    info = runtime.lstat()
+    if not (runtime.is_absolute() and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.geteuid() and info.st_mode & 0o777 == 0o700):
+        parser.error("a private XDG_RUNTIME_DIR is required")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="epq-", dir=runtime) as directory:
+        run(args, Path(directory))
+
+
+if __name__ == "__main__":
+    def shutdown(_signum, _frame):
+        raise SystemExit(0)
+    signal.signal(signal.SIGINT, shutdown)
+    signal.signal(signal.SIGTERM, shutdown)
+    try:
+        main()
+    except (OSError, RuntimeError, sp.SubprocessError) as error:
+        sys.exit(str(error))

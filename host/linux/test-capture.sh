@@ -10,7 +10,7 @@ trap 'exit 1' HUP INT TERM
 if [ "$#" = 0 ]; then set -- h264; fi
 for codec do
     case "$codec" in
-        h264|hevc|av1|evohevc) ;;
+        h264|hevc|av1|evohevc|hevc-hdr|av1-hdr) ;;
         *) echo "Unknown codec" >&2; exit 1 ;;
     esac
     printf 'Move a window in the shared display during %s capture.\n' "$codec"

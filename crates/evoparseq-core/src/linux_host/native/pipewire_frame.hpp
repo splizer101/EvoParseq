@@ -5,6 +5,13 @@
 #include <spa/param/video/format-utils.h>
 
 namespace {
+// PipeWire SPA ABI IDs from spa/param/video/color.h. Older headers lack
+// the enum names but parse the same numeric IDs in format properties.
+constexpr unsigned pq = 14, hlg = 15;
+inline bool ten_bit(spa_video_format f) {
+    return f == SPA_VIDEO_FORMAT_xRGB_210LE || f == SPA_VIDEO_FORMAT_xBGR_210LE ||
+           f == SPA_VIDEO_FORMAT_ARGB_210LE || f == SPA_VIDEO_FORMAT_ABGR_210LE;
+}
 struct PixelFormat {
     spa_video_format spa;
     unsigned drm;
@@ -24,12 +31,14 @@ constexpr PixelFormat pixels[] = {
 struct DmaFormats {
     alignas(8) uint8_t storage[32768];
     std::array<const spa_pod *, std::size(pixels)> params{};
+    unsigned count = 0;
     DmaFormats(const Encoder &encoder, unsigned fps) {
         spa_pod_builder b = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
         spa_rectangle min{1, 1}, def{1920, 1080}, max{16384, 16384};
         spa_fraction rate{fps, 1}, low{0, 1}, high{240, 1};
-        unsigned index = 0;
         for (auto pixel : pixels) {
+            if (encoder.require_pq && !ten_bit(pixel.spa))
+                continue;
             const auto mods = encoder.modifiers(pixel.drm);
             check(!mods.empty(), "no importable DRM modifier");
             spa_pod_frame object, choice;
@@ -39,6 +48,16 @@ struct DmaFormats {
                 SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format, SPA_POD_Id(pixel.spa),
                 SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&def, &min, &max),
                 SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &low, &high), 0);
+            if (encoder.require_pq) {
+                auto required = [&](uint32_t key, uint32_t value) {
+                    spa_pod_builder_prop(&b, key, SPA_POD_PROP_FLAG_MANDATORY);
+                    spa_pod_builder_id(&b, value);
+                };
+                required(SPA_FORMAT_VIDEO_transferFunction, pq);
+                required(SPA_FORMAT_VIDEO_colorPrimaries, SPA_VIDEO_COLOR_PRIMARIES_BT2020);
+                required(SPA_FORMAT_VIDEO_colorRange, SPA_VIDEO_COLOR_RANGE_0_255);
+                required(SPA_FORMAT_VIDEO_colorMatrix, SPA_VIDEO_COLOR_MATRIX_RGB);
+            }
             auto flags = SPA_POD_PROP_FLAG_MANDATORY;
             if (mods.size() > 1)
                 flags |= SPA_POD_PROP_FLAG_DONT_FIXATE;
@@ -50,7 +69,7 @@ struct DmaFormats {
             spa_pod_builder_pop(&b, &choice);
             auto p = static_cast<spa_pod *>(spa_pod_builder_pop(&b, &object));
             check(p, "PipeWire format exceeds bounds");
-            params[index++] = p;
+            params[count++] = p;
         }
     }
 };
@@ -79,6 +98,14 @@ inline bool dma_frame(spa_buffer &b, const spa_video_info_raw &info, Frame &out)
     auto pixel = std::find_if(std::begin(pixels), std::end(pixels),
                               [&](PixelFormat f) { return info.format == f.spa; });
     check(pixel != std::end(pixels), "unsupported PipeWire pixel format");
+    out.hdr = static_cast<unsigned>(info.transfer_function) == pq;
+    check(static_cast<unsigned>(info.transfer_function) != hlg, "HLG capture is unsupported");
+    if (out.hdr) {
+        check(ten_bit(info.format) && info.color_primaries == SPA_VIDEO_COLOR_PRIMARIES_BT2020 &&
+                  info.color_range == SPA_VIDEO_COLOR_RANGE_0_255 &&
+                  info.color_matrix == SPA_VIDEO_COLOR_MATRIX_RGB,
+              "HDR requires full-range 10-bit BT.2020 PQ RGB");
+    }
     out.format = pixel->drm;
     out.modifier = info.modifier;
     out.planes = b.n_datas;

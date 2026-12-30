@@ -40,7 +40,8 @@ struct Vpl {
     mfxSession session = nullptr;
     mfxVideoParam params{};
     mfxExtAV1BitstreamParam obu{};
-    mfxExtBuffer *extension = &obu.Header;
+    mfxExtVideoSignalInfo signal{};
+    mfxExtBuffer *extensions[2] = {&obu.Header, &signal.Header};
     bool active = false;
     uint64_t index = 0;
     Bytes storage;
@@ -108,8 +109,13 @@ struct Vpl {
         f.FrameRateExtD = 1;
         obu.Header = {MFX_EXTBUFF_AV1_BITSTREAM_PARAM, sizeof(obu)};
         obu.WriteIVFHeaders = MFX_CODINGOPTION_OFF;
-        params.ExtParam = &extension;
-        params.NumExtParam = 1;
+        signal.Header = {MFX_EXTBUFF_VIDEO_SIGNAL_INFO, sizeof(signal)};
+        signal.VideoFormat = 5;
+        signal.ColourDescriptionPresent = 1;
+        signal.ColourPrimaries = signal.MatrixCoefficients = cfg.hdr ? 9 : 1;
+        signal.TransferCharacteristics = cfg.hdr ? 16 : 1;
+        params.ExtParam = extensions;
+        params.NumExtParam = 2;
         auto status = MFXVideoENCODE_InitFn(session, &params);
         if (status != MFX_WRN_INCOMPATIBLE_VIDEO_PARAM)
             success(status, "initialize AV1");

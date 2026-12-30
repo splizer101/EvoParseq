@@ -169,12 +169,10 @@ struct Config {
 impl Config {
     fn new(request: LiveVideo, vendor: u32) -> Result<Self> {
         let v = request.validate()?.video;
-        // A ten-bit RGB buffer alone does not establish a PQ transfer function.
-        ensure!(!v.hdr, EncoderIssue::HdrFormat);
         ensure!(!v.full_chroma || vendor == 0x10de, EncoderIssue::Chroma);
         ensure!(
             (!v.evohevc || vendor == 0x10de)
-                && (v.codec != VideoCodec::Av1 || matches!(vendor, 0x8086 | 0x10de)),
+                && (v.codec != VideoCodec::Av1 || matches!(vendor, 0x8086 | 0x10de | 0x1002)),
             EncoderIssue::Unsupported(v.codec)
         );
         Ok(Self {
@@ -291,6 +289,10 @@ impl Desktop {
     pub fn open(video: Video, meters: Arc<Meters>) -> Result<Self> {
         video.validate()?;
         let mut backend = environment()?;
+        ensure!(
+            !video.hdr || backend != Backend::X11,
+            EncoderIssue::HdrFormat
+        );
         if backend == Backend::Remote && !meters.linux.input {
             backend = Backend::Screen;
         }
@@ -438,6 +440,10 @@ impl Source for Desktop {
         self.meters.slice_rows.load(Ordering::Acquire)
     }
     fn configure(&mut self, v: LiveVideo) -> Result<()> {
+        ensure!(
+            v.video.hdr == self.video.hdr,
+            "reconnect to renegotiate desktop color"
+        );
         // Congestion control and client rate changes share the in-place driver update.
         if v.slice_rows == self.slice_rows()
             && (Video {
@@ -606,11 +612,13 @@ mod tests {
         let c = Config::new(v, 0x10de).unwrap();
         assert_eq!((c.rows, c.ten, c.chroma), (0, 1, 1));
         v.video.hdr = true;
-        assert!(Config::new(v, 0x10de).is_err());
+        let hdr = Config::new(v, 0x10de).unwrap();
+        assert_eq!((hdr.ten, hdr.hdr, hdr.codec), (1, 1, 2));
         v.video.hdr = false;
         v.video.full_chroma = false;
         v.video.codec = VideoCodec::Av1;
-        assert!(Config::new(v, 0x1002).is_err());
+        assert!(Config::new(v, 0xabcd).is_err());
+        assert_eq!(Config::new(v, 0x1002).unwrap().codec, 3);
         assert_eq!(Config::new(v, 0x8086).unwrap().codec, 3);
         assert_eq!(Config::new(v, 0x10de).unwrap().codec, 3);
     }

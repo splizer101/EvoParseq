@@ -41,6 +41,7 @@ int epq_config(Capture *c, const Config *cfg, const char *path) {
     return c->run([&] {
         // Commit only after creation succeeds. The current stream survives rejection.
         c->encoder = cfg->vendor == 0x10de ? nv_encoder(*cfg, path) : va_encoder(*cfg, path);
+        c->encoder->require_pq = cfg->hdr;
         return 0;
     });
 }
@@ -60,6 +61,7 @@ int epq_poll(Capture *c, Result *out, bool force, uint32_t rate) {
         check(frame.width && frame.height && frame.width <= 16384 && frame.height <= 16384 &&
                   frame.planes && frame.planes <= 4,
               "invalid DMA-BUF dimensions");
+        check(frame.hdr == c->encoder->require_pq, "desktop HDR metadata changed, reconnect");
         c->bytes.clear();
         c->encoder->encode(frame, force, rate, c->bytes);
         check(!c->bytes.empty(), "empty hardware bitstream");

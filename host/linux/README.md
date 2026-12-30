@@ -1,6 +1,6 @@
 # EvoParseq Linux host
 
-This experimental build shares a signed-in Linux desktop with a paired
+This experimental build shares a signed-in or private Linux desktop with a paired
 EvoParseq client from the same development branch. Start with H.264, SDR,
 one physical display, and PCM audio. Use the client settings to change the
 stream after the first connection.
@@ -132,14 +132,73 @@ for this host, and the corresponding entry under `$XDG_CONFIG_HOME`
 identity and client allowlist intact. Delete those and their corresponding
 Secret Service entries only if you intend to retire the identity.
 
+## Private desktop and optional boot startup
+
+The virtual launcher creates a new headless Weston compositor and a single
+rootful Xwayland desktop with a random X11 cookie and no X11 TCP listener.
+It starts a separate D-Bus session for the desktop and a private PulseAudio
+server with a null sink. Stopping the launcher ends the desktop and its
+applications. Disconnecting a client leaves them running. This creates
+a separate display within the same Unix account. A paired user can still
+access that account's files, processes and devices. Use a dedicated
+unprivileged account for isolation. It needs render-node access even when
+no graphical login is active. Never expose the display manager or lock screen.
+
+Install Python 3.9+, Weston with a GL-capable headless backend, Xwayland with
+Glamor and DRI3, xdpyinfo, xrandr, dbus-run-session, a desktop session such as
+Xfce and optionally the PulseAudio server. The launcher exits if the private
+display fails. Use `--no-audio` to omit the private server, `--view-only` to
+restrict control or `--size 2560x1440` to choose the virtual desktop size.
+The default is 1920×1080. The X server may choose its own mode on versions
+without the geometry option. Encoding still requires a compatible GPU.
+
+To try it while signed in, stop the ordinary host first. Using the paired
+terminal profile from above, create a session script if one does not exist.
+
+```sh
+dir="$HOME/.config/evoparseq-host"
+mkdir -p -m 700 "$dir"
+( set -C && printf '%s\n' '#!/bin/sh' 'exec xfce4-session' > "$dir/desktop-session" ) &&
+  chmod 700 "$dir/desktop-session"
+./evoparseq-virtual-desktop --settings "$dir/host-settings.json"
+```
+
+For unattended boot, use a separate identity with user-scoped encrypted
+credentials on systemd 256+ with working `systemd-creds --user` support.
+The machine, user, home directory and service credential must be available
+before login. An encrypted home unlocked only at login cannot start this way.
+Create the desktop script above first. From the extracted package run
+
+```sh
+umask 077
+dir="$HOME/.config/evoparseq-host"
+./install.sh --virtual
+./evoparseq-host init-service "$dir/virtual.id" "$dir/virtual.cred"
+./evoparseq-host pair "$dir/virtual.id" "$dir/virtual.json" 'epq1:CLIENT_PUBLIC_KEY'
+systemctl --user enable --now evoparseq-virtual.service
+systemctl --user status evoparseq-virtual.service
+```
+
+Verify the new public key on the client. The service reads only the matching
+credential supplied by systemd. The installer never enables this service or
+changes account policy itself. If the service works and you want this account's
+user services to keep running across logout and start at boot, explicitly run
+`loginctl enable-linger "$USER"` where permitted. This affects the whole
+account. To retire the virtual host run
+`systemctl --user disable --now evoparseq-virtual.service` and undo lingering
+with `loginctl disable-linger "$USER"` only if you enabled it solely for this
+service. Restart the unit after changing the allowlist. Avoid running two
+hosts with the same identity at once.
+
 ## Platform requirements and limits
 
 | Area | Linux behavior |
 | --- | --- |
 | Wayland | Uses the XDG RemoteDesktop and ScreenCast portals with PipeWire. Requires a compatible desktop portal backend and monitor DMA-BUF export. VA-API requests linear or implicit layouts. NVIDIA also negotiates per-format modifiers reported by EGL for ordinary textures. Shared memory, transformed and cropped streams are rejected. Input uses the granted portal session. |
-| Xorg | Requires DRI3 1.2 pixmap export, a 24- or 30-bit root, XTEST for control, XFixes for cursor shape, and RandR 1.5 for monitor selection. Reconnect after hotplug. XWayland cannot capture the whole desktop. |
+| Xorg | Requires DRI3 1.2 pixmap export, a 24- or 30-bit root, XTEST for control, XFixes for cursor shape, and RandR 1.5 for monitor selection. Reconnect after hotplug. Rootless Xwayland cannot capture the whole Wayland desktop. |
 | GPU | Requires access to a DRM render node and a matching hardware driver. The client can select a specific host adapter. A GPU must support importing the captured buffer as well as the selected encoder profile. |
 | VA-API | H.264 High or HEVC Main/Main10 with CBR, driver-generated headers and hardware video processing. HEVC dimensions must be multiples of eight. Intel and AMD support depends on the installed driver and firmware. |
+| AMD AV1 | Native VA-API AV1 Main requires CBR, supported 64×64 superblocks, packed sequence and picture headers and a four-byte OBU size field. The single tile must fit within 64×36 superblocks by area and 64 by width. |
 | Intel AV1 | Requires oneVPL 2.8+ headers, the dispatcher and an Intel GPU runtime supporting hardware AV1 on the selected VA display. The host writes directly to the encoder’s NV12 or P010 input through VA video processing. |
 | NVIDIA | Requires NVENC-enabled build, compatible `libnvidia-encode.so.1`, GBM, EGL DMA-BUF import and OpenGL. Supports requests for H.264, HEVC, AV1, ten-bit SDR, HEVC 4:4:4 and the experimental EvoHEVC profile subject to hardware and receiver limits. |
 | Displays | The shared protocol can group up to three outputs. Xorg uses existing physical monitors. Wayland virtual outputs require portal support and may need a separate approval per output. Encoded dimensions scale the image. The host does not change physical monitor modes. |
@@ -164,11 +223,13 @@ tokens by role, source type and output slot. Use a separate profile for
 each local setup. The compositor still decides whether to prompt or revoke
 access. Omit this variable for fresh consent requests.
 
-This is a signed-in user-session host. It has no pre-login control, secure
-desktop access, Xorg virtual display driver, or HDR
-output. A ten-bit buffer alone cannot establish the required HDR transfer
-function. AV1 on AMD and software video fallback are unavailable. Actual
-driver interoperability and performance require measurements on hardware.
+For HDR use a compatible Wayland compositor, GPU and receiver. Select HEVC
+or AV1 with HDR before connecting. Try `./test-capture.sh hevc-hdr av1-hdr`
+on an HDR desktop. The host requires 10-bit full-range RGB DMA-BUFs tagged
+BT.2020 and SMPTE ST 2084 (PQ) by the compositor. Untagged HDR, HLG and
+Xorg HDR are unavailable. Reconnect to switch HDR on or off. There is no
+SDR-to-HDR conversion or software video fallback. Verify driver-generated
+color signaling, decoded image quality and performance on hardware.
 
 The application does not map raw desktop pixels into CPU memory. On Xorg
 the server copies the selected root region into a DRI3-exportable pixmap.

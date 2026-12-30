@@ -281,7 +281,7 @@ struct Portal final : Source {
         DmaFormats formats(encoder, fps);
         check(pw_stream_connect(stream, PW_DIRECTION_INPUT, by_serial ? PW_ID_ANY : node,
                                 PW_STREAM_FLAG_AUTOCONNECT, formats.params.data(),
-                                formats.params.size()) >= 0,
+                                formats.count) >= 0,
               "PipeWire stream connection failed");
     }
     void format(const spa_pod *param) {

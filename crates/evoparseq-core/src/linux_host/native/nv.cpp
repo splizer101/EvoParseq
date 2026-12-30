@@ -17,14 +17,14 @@ void success(NVENCSTATUS status, const char *name) {
     if (status != NV_ENC_SUCCESS)
         throw std::runtime_error(std::string(name) + " status " + std::to_string(status));
 }
-template <class T> void colour(T &v) {
+template <class T> void colour(T &v, bool hdr) {
     v.videoSignalTypePresentFlag = 1;
     v.videoFormat = decltype(v.videoFormat)(5);
     v.videoFullRangeFlag = 0;
     v.colourDescriptionPresentFlag = 1;
-    v.colourPrimaries = decltype(v.colourPrimaries)(1);
-    v.transferCharacteristics = decltype(v.transferCharacteristics)(1);
-    v.colourMatrix = decltype(v.colourMatrix)(1);
+    v.colourPrimaries = decltype(v.colourPrimaries)(hdr ? 9 : 1);
+    v.transferCharacteristics = decltype(v.transferCharacteristics)(hdr ? 16 : 1);
+    v.colourMatrix = decltype(v.colourMatrix)(hdr ? 9 : 1);
 }
 struct Nv final : Encoder {
     Fd fd;
@@ -142,7 +142,7 @@ struct Nv final : Encoder {
             h.chromaFormatIDC = 1;
             h.sliceMode = c.rows ? 2 : 3;
             h.sliceModeData = std::max(1u, c.rows);
-            colour(h.h264VUIParameters);
+            colour(h.h264VUIParameters, false);
         } else if (c.codec == 2) {
             config.profileGUID = c.chroma ? NV_ENC_HEVC_PROFILE_FREXT_GUID
                                  : c.ten  ? NV_ENC_HEVC_PROFILE_MAIN10_GUID
@@ -156,7 +156,7 @@ struct Nv final : Encoder {
 #else
             h.pixelBitDepthMinus8 = c.ten ? 2 : 0;
 #endif
-            colour(h.hevcVUIParameters);
+            colour(h.hevcVUIParameters, c.hdr);
             if (c.evo) {
                 rc.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
                 rc.averageBitRate = rc.maxBitRate = rc.vbvBufferSize = rc.vbvInitialDelay = 0;
@@ -173,9 +173,9 @@ struct Nv final : Encoder {
             a.idrPeriod = config.gopLength;
             a.repeatSeqHdr = 1;
             a.chromaFormatIDC = 1;
-            a.colorPrimaries = decltype(a.colorPrimaries)(1);
-            a.transferCharacteristics = decltype(a.transferCharacteristics)(1);
-            a.matrixCoefficients = decltype(a.matrixCoefficients)(1);
+            a.colorPrimaries = decltype(a.colorPrimaries)(c.hdr ? 9 : 1);
+            a.transferCharacteristics = decltype(a.transferCharacteristics)(c.hdr ? 16 : 1);
+            a.matrixCoefficients = decltype(a.matrixCoefficients)(c.hdr ? 9 : 1);
             a.colorRange = 0;
 #if NVENCAPI_MAJOR_VERSION > 12 || NVENCAPI_MINOR_VERSION >= 2
             a.inputBitDepth = a.outputBitDepth = c.ten ? NV_ENC_BIT_DEPTH_10 : NV_ENC_BIT_DEPTH_8;

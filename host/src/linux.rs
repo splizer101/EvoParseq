@@ -21,11 +21,12 @@ use std::{
 const HELP: &str = "EvoParseq Linux host
   doctor
   init <host.id>
+  init-service <host.id> <encrypted.cred>
   key <host.id>
   pair <host.id> <new-settings.json> <client-epq1-key> [other-client-keys...]
   serve <settings.json> [--view-only] [--no-audio] [--diagnostics]
   receive <client-settings.json> <new-recording>
-  capture <new-file> <frames> [h264|hevc|av1|evohevc] [width height fps bitrate]
+  capture <new-file> <frames> [h264|hevc|av1|evohevc|hevc-hdr|av1-hdr] [width height fps bitrate]
   --version
 
 Run as the owner of your graphical desktop. Exchange public keys out of band.
@@ -108,6 +109,14 @@ fn video(args: &[String]) -> Result<Video> {
             "h264" => VideoCodec::H264,
             "hevc" => VideoCodec::Hevc,
             "av1" => VideoCodec::Av1,
+            "hevc-hdr" | "av1-hdr" => {
+                v.hdr = true;
+                if codec == "av1-hdr" {
+                    VideoCodec::Av1
+                } else {
+                    VideoCodec::Hevc
+                }
+            }
             "evohevc" => {
                 v.evohevc = true;
                 VideoCodec::Hevc
@@ -223,6 +232,11 @@ pub(super) fn run() -> Result<()> {
             identity::create(path)?;
             println!("{}", identity::public_pairing_key(path)?);
         }
+        ("init-service", [path, credential]) => {
+            let path = Path::new(path);
+            identity::create_service(path, Path::new(credential))?;
+            println!("{}", identity::public_pairing_key(path)?);
+        }
         ("key", [path]) => println!("{}", identity::load_secure(Path::new(path))?.public),
         ("pair", [id, path, peer, others @ ..]) => pair(id, path, peer, others)?,
         ("receive", [path, output]) => {
@@ -248,6 +262,9 @@ mod tests {
         let parse = |s: &str| video(&s.split_whitespace().map(str::to_string).collect::<Vec<_>>());
         assert_eq!(parse("").unwrap(), Video::default());
         assert!(parse("hevc 1280 720 60 4000000").is_ok());
+        assert!(parse("av1-hdr").unwrap().hdr);
+        assert!(parse("hevc-hdr").unwrap().hdr);
+        assert!(parse("h264-hdr").is_err());
         assert!(parse("evohevc").unwrap().evohevc);
         for invalid in [
             "other",

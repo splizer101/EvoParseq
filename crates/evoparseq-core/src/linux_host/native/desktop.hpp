@@ -67,6 +67,7 @@ struct Source {
     virtual ~Source() = default;
 };
 struct Encoder {
+    bool require_pq = false;
     // VA-API has no general query for supported import modifiers. Offer the
     // portable layouts only unless the graphics API can enumerate more.
     virtual std::vector<uint64_t> modifiers(uint32_t) const {
