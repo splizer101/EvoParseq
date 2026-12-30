@@ -131,6 +131,7 @@ struct Va final : Encoder {
     Fd fd;
     std::unique_ptr<Vpl> av1;
     VaAv1 amd;
+    VaLevel level;
     VADisplay display = nullptr;
     VAConfigID config = VA_INVALID_ID, vpp_config = VA_INVALID_ID;
     VAContextID encoder = VA_INVALID_ID, vpp = VA_INVALID_ID;
@@ -178,6 +179,8 @@ struct Va final : Encoder {
             ok(vaCreateContext(d, vpp_config, c.width, c.height, VA_PROGRESSIVE, nullptr, 0, &vpp));
             return;
         }
+        level = VaLevel::choose(c);
+        check(level.id, "no VA sequence level supports this size, frame rate and bitrate");
         auto profile = c.codec == 1   ? VAProfileH264High
                        : c.codec == 3 ? VAProfileAV1Profile0
                        : c.ten        ? VAProfileHEVCMain10
@@ -224,6 +227,7 @@ struct Va final : Encoder {
             }
         }
         check(config != VA_INVALID_ID, "no VA CBR encoder for this codec, depth or slice count");
+        validate_block_size();
         ok(vaCreateConfig(d, VAProfileNone, VAEntrypointVideoProc, nullptr, 0, &vpp_config));
         auto pixel = attribute(VASurfaceAttribPixelFormat, c.ten ? VA_FOURCC_P010 : VA_FOURCC_NV12);
         ok(vaCreateSurfaces(d, rt, c.width, c.height, surfaces, 3, &pixel, 1));
@@ -231,10 +235,15 @@ struct Va final : Encoder {
         ok(vaCreateContext(d, config, c.width, c.height, VA_PROGRESSIVE, surfaces, 3, &encoder));
         ok(vaCreateBuffer(d, encoder, VAEncCodedBufferType, 4194304, 1, nullptr, &coded));
     }
+    void validate_block_size() const {
+        if (cfg.codec == 2)
+            check(ctb == 32 || ctb == 64 || (ctb == 16 && level.id < 150),
+                  "unsupported HEVC coding tree block size for this level");
+    }
     void av1_picture(Buffers &b, unsigned rate) {
         if (!frame) {
             VAEncSequenceParameterBufferAV1 seq{};
-            auto header = amd.sequence(cfg, rate, seq);
+            auto header = amd.sequence(cfg, rate, level, seq);
             b.add(VAEncSequenceParameterBufferType, seq);
             b.packed(VAEncPackedHeaderAV1_SPS, header);
         }
@@ -249,12 +258,7 @@ struct Va final : Encoder {
         auto w = (cfg.width + 15) / 16, h = (cfg.height + 15) / 16;
         if (!frame) {
             VAEncSequenceParameterBufferH264 seq{};
-            auto mbps = uint64_t(w) * h * cfg.fps;
-            seq.level_idc = mbps <= 245760 && w * h <= 8192 && rate <= 25000000   ? 41
-                            : mbps <= 522240 && w * h <= 8704 && rate <= 62500000 ? 42
-                            : mbps <= 2073600 && w * h <= 36864                   ? 52
-                            : mbps <= 8355840                                     ? 61
-                                                                                  : 62;
+            seq.level_idc = level.id;
             seq.intra_period = seq.intra_idr_period = 240;
             seq.ip_period = 1;
             seq.bits_per_second = rate;
@@ -322,12 +326,8 @@ struct Va final : Encoder {
         if (!frame) {
             VAEncSequenceParameterBufferHEVC seq{};
             seq.general_profile_idc = cfg.ten ? 2 : 1;
-            auto luma = uint64_t(cfg.width) * cfg.height * cfg.fps;
-            seq.general_level_idc = luma <= 133693440 && rate <= 50000000 ? 123
-                                    : luma <= 534773760                   ? 153
-                                    : luma <= 1069547520                  ? 156
-                                                                          : 186;
-            seq.general_tier_flag = rate > 20000000;
+            seq.general_level_idc = level.id;
+            seq.general_tier_flag = level.high;
             seq.intra_period = seq.intra_idr_period = 240;
             seq.ip_period = 1;
             seq.bits_per_second = rate;
@@ -411,6 +411,10 @@ struct Va final : Encoder {
         if (av1) {
             av1->encode(display, force, rate, bytes, write);
             return;
+        }
+        if (level.raise(cfg, rate)) {
+            validate_block_size();
+            force = true;
         }
         write(surfaces[0]);
         if (force || frame >= 240)

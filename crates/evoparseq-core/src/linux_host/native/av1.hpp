@@ -1,5 +1,5 @@
 #pragma once
-#include "desktop.hpp"
+#include "va_level.hpp"
 #include <va/va.h>
 #include <va/va_enc_av1.h>
 
@@ -34,7 +34,7 @@ struct Av1Obu {
     }
 };
 struct VaAv1 {
-    unsigned size_bytes = 0, tx = 0, filter = 0, level = 0, tier = 0;
+    unsigned size_bytes = 0, tx = 0, filter = 0;
     bool select(const Config &cfg, uint32_t features, uint32_t first, uint32_t second) {
         if (features == VA_ATTRIB_NOT_SUPPORTED || first == VA_ATTRIB_NOT_SUPPORTED ||
             second == VA_ATTRIB_NOT_SUPPORTED)
@@ -57,28 +57,12 @@ struct VaAv1 {
         size_bytes = ext2.bits.obu_size_bytes_minus1 + 1;
         if (size_bytes < 4)
             return false;
-        // Annex A. Hold the sequence level constant across rate changes.
-        struct Limits {
-            unsigned index, area, height, main_mbps, high_mbps;
-            uint64_t samples;
-        };
-        constexpr Limits limits[] = {
-            {8, 2359296, 3456, 12, 30, 70778880},       {9, 2359296, 3456, 20, 50, 141557760},
-            {12, 8912896, 4352, 30, 100, 267386880},    {13, 8912896, 4352, 40, 160, 534773760},
-            {14, 8912896, 4352, 60, 240, 1069547520},   {16, 35651584, 8704, 60, 240, 1069547520},
-            {17, 35651584, 8704, 100, 480, 2139095040}, {18, 35651584, 8704, 160, 800, 4278190080}};
-        uint64_t area = uint64_t(cfg.width) * cfg.height;
-        for (auto cap : limits) {
-            if (area <= cap.area && cfg.height <= cap.height && area * cfg.fps <= cap.samples &&
-                cfg.bitrate <= cap.high_mbps * 1000000) {
-                level = cap.index;
-                tier = cfg.bitrate > cap.main_mbps * 1000000;
-                return true;
-            }
-        }
-        return false;
+        return true;
     }
-    Av1Obu sequence(const Config &cfg, unsigned rate, VAEncSequenceParameterBufferAV1 &seq) const {
+    Av1Obu sequence(const Config &cfg, unsigned rate, VaLevel selected,
+                    VAEncSequenceParameterBufferAV1 &seq) const {
+        auto level = selected.id;
+        auto tier = selected.high;
         seq.seq_level_idx = level;
         seq.seq_tier = tier;
         seq.intra_period = 240;

@@ -254,6 +254,11 @@ tokens by role, source type and output slot. Use a separate profile for
 each local setup. The compositor still decides whether to prompt or revoke
 access. Omit this variable for fresh consent requests.
 
+The VA-API host checks codec levels against the picture size, frame rate
+and requested bitrate. If a live bitrate increase needs a higher level or
+tier, the next frame starts a new sequence. A valid level alone does not
+guarantee that the GPU or receiver can process that stream.
+
 For HDR use a compatible Wayland compositor, GPU and receiver. Select HEVC
 or AV1 with HDR before connecting. Try `./test-capture.sh hevc-hdr av1-hdr`
 on an HDR desktop. The host requires 10-bit full-range RGB DMA-BUFs tagged

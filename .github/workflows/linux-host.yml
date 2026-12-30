@@ -92,11 +92,13 @@ jobs:
         run: |
           ./host/linux/build-aac.sh "$RUNNER_TEMP/epq-aac"
           echo "EVOPARSEQ_AAC_PREFIX=$RUNNER_TEMP/epq-aac" >> "$GITHUB_ENV"
-      - name: Test PipeWire DMA-BUF format negotiation and metadata validation
+      - name: Test VA codec levels, PipeWire DMA-BUF negotiation and metadata
         shell: bash
         run: |
           flags=$(pkg-config --cflags libdrm libpipewire-0.3)
           read -r -a cflags <<< "$flags"
+          c++ -std=gnu++17 -Wall -Wextra "${cflags[@]}" host/linux/test-levels.cpp -o /tmp/test-levels
+          /tmp/test-levels
           c++ -std=gnu++17 -Wall -Wextra "${cflags[@]}" host/linux/test-pipewire.cpp -o /tmp/test-pipewire
           /tmp/test-pipewire
       - name: Exercise Wayland portal authorization, cancellation and virtual source requests

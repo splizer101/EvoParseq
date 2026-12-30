@@ -23,13 +23,15 @@ static void test(Config c, unsigned filter, unsigned tx) {
         return obu;
     };
     VAEncSequenceParameterBufferAV1 seq{};
-    auto s = av.sequence(c, c.bitrate, seq);
+    auto s = av.sequence(c, c.bitrate, VaLevel::choose(c), seq);
     auto sequence = identify(s.data);
     GstAV1SequenceHeaderOBU header{};
     assert(gst_av1_parser_parse_sequence_header_obu(parser, &sequence, &header) ==
            GST_AV1_PARSER_OK);
     assert(unsigned(header.max_frame_width_minus_1 + 1) == c.width);
     assert(unsigned(header.max_frame_height_minus_1 + 1) == c.height);
+    assert(header.operating_points[0].seq_level_idx == seq.seq_level_idx);
+    assert(header.operating_points[0].seq_tier == seq.seq_tier);
     assert(header.color_config.high_bitdepth == bool(c.ten));
     assert(header.color_config.transfer_characteristics == (c.hdr ? 16 : 1));
     assert(header.color_config.color_primaries == (c.hdr ? 9 : 1));
@@ -65,6 +67,9 @@ int main() {
     for (unsigned hdr : {0, 1}) {
         Config c{1920, 1080, 60, 20000000, 3, hdr, hdr, 0, 0, 0, 0x1002};
         test(c, 16, 4);
+        c.bitrate = 50000000;
+        test(c, 16, 4);
+        c.bitrate = 20000000;
         c.width = 3840;
         c.height = 2160;
         c.ten = 1;
