@@ -274,7 +274,7 @@ impl DeliveryRecovery {
     // Only for an explicit decoder request. Confirm progress across distinct
     // low-delay original ACKs, never by the scan notification alone. Do not
     // use this shorter window for rate increases or FEC decisions.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     fn scan_resume(&self, now: u64) -> Option<u64> {
         let gap = self.scan_gap(now)?;
         let since = self.clean_since?;
@@ -431,7 +431,7 @@ impl Controller {
     }
     // Initial burst allowance, expressed in microseconds at the wire rate.
     // Use observed delivery pressure, never an assumed radio or link speed.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn burst_credit_us(&self, now: u64) -> Option<u64> {
         let age = now.checked_sub(self.recurring_cluster?)?;
         (age < 500_000).then(|| self.path.credit(now, 2_000 + age / 125))
@@ -445,7 +445,7 @@ impl Controller {
 
     // Use the same row count for admission, cost feedback and generation.
     // Keep strong protection for reference pictures and clustered losses.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn unit_rows(&self, now: u64, parts: usize, reference: bool, period_us: u64) -> u8 {
         if parts < 2 {
             return 0;
@@ -488,7 +488,7 @@ impl Controller {
         }
     }
     // Both planning and actual dequeue must include the same path margin.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn repair_rtt(&self) -> u64 {
         self.rtt_us()
             .unwrap_or(50_000)
@@ -498,13 +498,13 @@ impl Controller {
         self.parity_rows
     }
 
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn parity_sent(&mut self) {
         self.path.fec_sample.sent();
     }
     // A report repeating the same NACK cannot refresh last_cluster. A link
     // label alone never unlocks the extra part of the earned repair budget.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn clustered_repairs(&self, now: u64) -> bool {
         self.parity_rows == 2
             && self
@@ -516,7 +516,7 @@ impl Controller {
     // adjacent packets. Bound that span by half a frame and six ms.
     // No timer or pacing credit is added. Neither Wi-Fi nor a single
     // missing packet is sufficient to opt a path in.
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn stripe_budget(&self, now: u64, period: u64, payload: usize, parts: u16) -> bool {
         if self.burst_threshold(now).is_none()
             || self.repair_rtt() > 25_000
@@ -636,18 +636,18 @@ impl Controller {
     pub fn jitter_us(&self) -> Option<u64> {
         self.min_rtt.map(|_| self.variation)
     }
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn scan_interruption(&self, now: u64) -> Option<u64> {
         let gap = self.recovery.scan_gap(now)?;
         (self.path.recent_scan(now) && self.path.recent_scan(gap)).then_some(gap)
     }
 
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn fresh_delivery(&self, now: u64) -> bool {
         self.recovery.previous == Some(now)
     }
 
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn restored_delivery(&self, now: u64) -> Option<u64> {
         self.path
             .recent_scan(now)

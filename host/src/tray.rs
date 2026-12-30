@@ -2,6 +2,7 @@
 //! the authenticated local controller; this process never opens the host identity.
 use super::{
     controller::{Reply, Request},
+    layout,
     platform::{check, wide, Handle},
 };
 use anyhow::{ensure, Result};
@@ -397,17 +398,17 @@ impl State {
                 }
             };
             for (id, flags, text) in [
-                (SETTINGS, MF_STRING, "Settings…"),
+                (SETTINGS, MF_STRING, layout::SETTINGS),
                 (0, MF_STRING | MF_GRAYED, version.as_str()),
                 (0, MF_SEPARATOR, ""),
                 (0, MF_STRING | MF_GRAYED, label),
                 (
                     CONNECT,
                     disabled(!connected && (self.last.is_some() || installed == Some(true))),
-                    "Connect",
+                    layout::CONNECT,
                 ),
-                (DISCONNECT, disabled(connected), "Disconnect"),
-                (RECONNECT, disabled(connected), "Reconnect"),
+                (DISCONNECT, disabled(connected), layout::DISCONNECT),
+                (RECONNECT, disabled(connected), layout::RECONNECT),
                 (0, MF_SEPARATOR, ""),
                 (
                     INSTALL,
@@ -667,12 +668,12 @@ unsafe fn form(context: &Context, class: &[u16]) -> Result<HWND> {
     let hwnd = CreateWindowExW(
         WS_EX_APPWINDOW,
         class.as_ptr(),
-        wide(format!("EvoParseq Host {} — Settings", updates::version())).as_ptr(),
+        wide(layout::title()).as_ptr(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        760,
-        608,
+        layout::SIZE.0,
+        layout::SIZE.1,
         null_mut(),
         null_mut(),
         instance,
@@ -680,7 +681,7 @@ unsafe fn form(context: &Context, class: &[u16]) -> Result<HWND> {
     );
     ensure!(!hwnd.is_null(), "Host pairing window creation failed");
     let mut state = context.state.borrow_mut();
-    let child = |kind: &str, text: &str, style: u32, x, y, w, h, id: usize| {
+    let child = |kind: &str, layout::Item(text, x, y, w, h), style: u32, id: usize| {
         CreateWindowExW(
             0,
             wide(kind).as_ptr(),
@@ -696,36 +697,14 @@ unsafe fn form(context: &Context, class: &[u16]) -> Result<HWND> {
             null(),
         )
     };
-    child(
-        "STATIC",
-        "Host public pairing key — copy this to your client",
-        0,
-        20,
-        20,
-        700,
-        22,
-        0,
-    );
+    child("STATIC", layout::PUBLIC_LABEL, 0, 0);
     state.public = child(
         "EDIT",
-        "",
+        layout::PUBLIC,
         WS_BORDER | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | ES_READONLY as u32 | WS_VSCROLL,
-        20,
-        45,
-        700,
-        65,
         0,
     );
-    child(
-        "BUTTON",
-        "Copy host key",
-        BS_PUSHBUTTON as u32,
-        20,
-        117,
-        140,
-        28,
-        COPY,
-    );
+    child("BUTTON", layout::COPY, BS_PUSHBUTTON as u32, COPY);
     let qr_class = wide("EvoParseqHostPublicKeyQr");
     let qr_def = WNDCLASSW {
         lpfnWndProc: Some(qr_proc),
@@ -751,117 +730,32 @@ unsafe fn form(context: &Context, class: &[u16]) -> Result<HWND> {
         null(),
     );
     ensure!(!state.qr_window.is_null(), "Cannot open QR window");
-    child(
-        "BUTTON",
-        evoparseq_core::pairing_qr::SHOW,
-        BS_PUSHBUTTON as u32,
-        175,
-        117,
-        155,
-        28,
-        QR,
-    );
-    child(
-        "STATIC",
-        "Permitted client public keys (one per line; one active session)",
-        0,
-        20,
-        157,
-        700,
-        22,
-        0,
-    );
+    child("BUTTON", layout::QR, BS_PUSHBUTTON as u32, QR);
+    child("STATIC", layout::PEERS_LABEL, 0, 0);
     state.peer = child(
         "EDIT",
-        "",
+        layout::PEERS,
         WS_BORDER | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL,
-        20,
-        183,
-        700,
-        65,
         0,
     );
     SendMessageW(state.peer, EM_SETLIMITTEXT, 3072, 0);
-    child(
-        "BUTTON",
-        "Save service and connection logs",
-        BS_3STATE as u32,
-        20,
-        259,
-        440,
-        30,
-        DIAGNOSTICS,
-    );
-    child(
-        "BUTTON",
-        "Save client keys",
-        BS_DEFPUSHBUTTON as u32,
-        550,
-        259,
-        170,
-        30,
-        SAVE,
-    );
-    state.status = child(
-        "STATIC",
-        "Connecting to host service…",
-        0,
-        20,
-        299,
-        700,
-        22,
-        0,
-    );
-    state.update_status = child("STATIC", "", 0, 20, 330, 700, 48, 0);
-    for (x, w, id, label) in [
-        (20, 180, CHECK_UPDATE, updates::CHECK),
-        (215, 220, DOWNLOAD_UPDATE, updates::DOWNLOAD),
-        (450, 160, CHANGELOG, updates::CHANGELOG),
+    child("BUTTON", layout::LOGS, BS_3STATE as u32, DIAGNOSTICS);
+    child("BUTTON", layout::SAVE, BS_DEFPUSHBUTTON as u32, SAVE);
+    state.status = child("STATIC", layout::STATUS, 0, 0);
+    state.update_status = child("STATIC", layout::UPDATE, 0, 0);
+    for (item, id) in [
+        (layout::CHECK, CHECK_UPDATE),
+        (layout::DOWNLOAD, DOWNLOAD_UPDATE),
+        (layout::NOTES, CHANGELOG),
     ] {
-        child("BUTTON", label, BS_PUSHBUTTON as u32, x, 390, w, 30, id);
+        child("BUTTON", item, BS_PUSHBUTTON as u32, id);
     }
-    child("STATIC", updates::MANUAL, 0, 20, 435, 700, 22, 0);
-    child(
-        "BUTTON",
-        "Start with Windows (before sign-in)",
-        BS_3STATE as u32,
-        20,
-        475,
-        320,
-        30,
-        STARTUP,
-    );
-    child(
-        "BUTTON",
-        "Rubylight VDD help…",
-        BS_PUSHBUTTON as u32,
-        350,
-        475,
-        185,
-        30,
-        VDD,
-    );
-    child(
-        "BUTTON",
-        "Allow paired clients to request temporary UDP ports on this router (PCP / NAT-PMP)",
-        BS_3STATE as u32,
-        20,
-        514,
-        700,
-        30,
-        PORT_MAPPING,
-    );
+    child("STATIC", layout::MANUAL, 0, 0);
+    child("BUTTON", layout::STARTUP, BS_3STATE as u32, STARTUP);
+    child("BUTTON", layout::DISPLAY, BS_PUSHBUTTON as u32, VDD);
+    child("BUTTON", layout::MAPPING, BS_3STATE as u32, PORT_MAPPING);
     if !state.managed {
-        child(
-            "BUTTON",
-            "Close tray",
-            BS_PUSHBUTTON as u32,
-            550,
-            475,
-            170,
-            30,
-            QUIT,
-        );
+        child("BUTTON", layout::QUIT, BS_PUSHBUTTON as u32, QUIT);
     }
     state.render_update();
     state.render_settings();

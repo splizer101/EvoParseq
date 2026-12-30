@@ -212,7 +212,9 @@ impl Listener {
     // polling timer, additional thread, or event queue in the media loop.
     fn watch(fd: OwnedFd, family: u16, index: u32) -> Option<Self> {
         let runtime = tokio::runtime::Handle::try_current().ok()?;
-        let socket = AsyncFd::with_interest(fd, Interest::READABLE).ok()?;
+        // SAFETY: the descriptor is owned exclusively by AsyncFd for the
+        // entire registration and never closed or replaced via a raw handle.
+        let socket = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }.ok()?;
         let seen = Arc::new(ScanState::new());
         let flag = seen.clone();
         let task = runtime.spawn(async move {

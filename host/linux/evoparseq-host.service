@@ -1,0 +1,16 @@
+[Unit]
+Description=EvoParseq desktop host
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+ConditionPathExists=%h/.config/evoparseq-host/host-settings.json
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/evoparseq-host serve %h/.config/evoparseq-host/host-settings.json
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target

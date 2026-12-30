@@ -485,7 +485,7 @@ pub struct Stats {
     #[serde(rename = "q")]
     pub permissions: [bool; 3],
 }
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 pub(crate) fn status_bytes(report: &Stats) -> Result<Vec<u8>> {
     const LIMIT: usize = 544;
     let mut bytes = serde_json::to_vec(report)?;
@@ -1408,6 +1408,7 @@ pub(crate) struct DesktopTransition {
 }
 #[cfg(any(feature = "devices", test))]
 impl DesktopTransition {
+    #[cfg(any(test, windows))]
     pub(crate) fn requires_check(&self, state: &State) -> bool {
         state.keys != self.previous_keys || state.buttons != self.previous_buttons
     }

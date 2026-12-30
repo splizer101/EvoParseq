@@ -18,7 +18,7 @@ use std::{
 };
 use tokio::sync::{mpsc, Mutex};
 use webrtc_util::{Error, Result as Io};
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "linux", feature = "host-capture")))]
 pub(super) use Listener as HostListener;
 type ErrOut = *mut *mut c_char;
 type New = unsafe extern "C" fn(*mut c_char, *mut u64, ErrOut) -> i32;
@@ -232,7 +232,7 @@ pub(super) struct Listener {
 }
 #[cfg(any(feature = "host-capture", test))]
 impl Listener {
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "linux"))]
     pub async fn start() -> Result<(Self, String)> {
         tokio::task::spawn_blocking(|| Self::bind(load()?)).await?
     }
@@ -246,7 +246,7 @@ impl Listener {
             .to_owned();
         Ok((Self { listener, server }, address))
     }
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "linux"))]
     pub async fn accept(self) -> Result<Arc<Socket>> {
         let flow = tokio::task::spawn_blocking(move || self.accept_one()).await??;
         Socket::start(flow, true)

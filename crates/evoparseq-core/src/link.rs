@@ -71,7 +71,7 @@ pub(crate) enum Position {
     Tail,
 }
 
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 impl Position {
     pub fn of(index: u16, count: u16, first: bool, last: bool) -> Self {
         if count < 16 || index >= count {
@@ -133,7 +133,7 @@ pub(crate) struct Path {
     scan: ScanWindow,
     discard_until: u64,
     pub fec_until: u64,
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub fec_sample: FecSample,
     pub recovered: u32,
     pub lost: [u32; 3],
@@ -143,7 +143,7 @@ pub(crate) struct Path {
 
 // Receiver totals are positive evidence of recovery. No report is
 // unknown. Only compare actual transmissions between fresh reports.
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 #[derive(Default)]
 pub(crate) struct FecSample {
     start: Option<u64>,
@@ -151,7 +151,7 @@ pub(crate) struct FecSample {
     cautious_until: u64,
 }
 
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 impl FecSample {
     pub fn sent(&mut self) {
         self.sent = self.sent.saturating_add(1);
@@ -188,7 +188,7 @@ impl Path {
     pub fn observe(&mut self, observation: Observation, now: u64, baseline: Option<u64>) {
         let local = observation.local;
         if let Some(remote) = observation.remote {
-            #[cfg(any(all(windows, feature = "host-capture"), test))]
+            #[cfg(any(feature = "host-capture", test))]
             self.fec_sample.observe(now, remote.recovered);
             self.peer = remote.medium;
             self.expires = now.saturating_add(2_500_000);

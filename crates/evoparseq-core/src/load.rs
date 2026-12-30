@@ -71,7 +71,7 @@ impl Latest {
     pub fn publish(&self, sample: Sample) {
         *self.0.lock().unwrap() = Some(sample);
     }
-    #[cfg(any(all(windows, feature = "host-capture"), test))]
+    #[cfg(any(feature = "host-capture", test))]
     pub(crate) fn take(&self) -> Option<Load> {
         let sample = self.0.lock().ok()?.take()?;
         (sample.at.elapsed() < Duration::from_secs(3)).then_some(sample.load)

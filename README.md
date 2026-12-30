@@ -5,12 +5,12 @@
 # EvoParseq
 
 EvoParseq is an independent remote desktop system with its own native Rust
-client, Windows host and extensible EvoParseq protocol. The client manages
+client, Windows and Linux hosts and extensible EvoParseq protocol. The client manages
 paired host public keys through an Iced interface, with light/dark themes and
 translucent session controls. No account login is required.
 
 This README describes `evoparsec-next`, the foundation for
-EvoParseq's next evolution. This preview includes a **Windows host** and clients for **Windows and [Linux](linux/README.md)**. Earlier Parsec/Phaze clients and Linux/Android applications belong
+EvoParseq's next evolution. This branch includes a **Windows host**, an experimental [Linux host](host/linux/README.md) for Xorg and Wayland, and clients for **Windows and [Linux](linux/README.md)**. Earlier Parsec/Phaze clients and Linux/Android applications belong
 to the previous product direction; they are being retired here as part of the
 [branch refactor](docs/BRANCH_REFACTOR.md). Reusable media and platform backends
 are retained for future ports. Other branches and published releases are

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 /// Anchor small wakeup errors to the scheduled capture, but never issue a
 /// catch-up burst after idle capture, reconfiguration or a slow encoder.
-#[cfg(any(all(windows, feature = "host-capture"), test))]
+#[cfg(any(feature = "host-capture", test))]
 pub(crate) fn next_capture(scheduled: Instant, woke: Instant, period: Duration) -> Instant {
     if woke.saturating_duration_since(scheduled) > period / 2 {
         woke + period

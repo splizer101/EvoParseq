@@ -399,9 +399,14 @@ async fn authenticated_feedback_reaches_source_and_invalid_feedback_stops_sessio
             width: 0,
             ..Video::default()
         };
-        assert!(send_worker(&ac, invalid, 1100, capture(invalid.into()))
-            .await
-            .is_err());
+        assert!(send_worker(
+            &ac,
+            invalid,
+            1100,
+            capture(invalid.into(), Default::default())
+        )
+        .await
+        .is_err());
     }
     let (worker, _, _) = fixture(vec![]);
     assert!(send_worker(&ac, Video::default(), 0, worker).await.is_err());
